@@ -192,7 +192,7 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                 }
                 if (links.any(Links::hasOptionalPlaylist)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = vm.includeVideoPlaylist, onCheckedChange = vm::setIncludeVideoPlaylist, enabled = enabled)
+                        Checkbox(checked = vm.includeVideoPlaylist, onCheckedChange = vm::setPlaylistMode, enabled = enabled)
                         Text(tr(lang,"Télécharger aussi toute la playlist du lien vidéo",
                             "Download the full playlist linked to the video",
                             "تحميل القائمة كاملة المرتبطة برابط الفيديو"), style = MaterialTheme.typography.bodySmall)

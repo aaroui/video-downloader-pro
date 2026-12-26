@@ -78,7 +78,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         detail = ""
     }
 
-    fun setIncludeVideoPlaylist(value: Boolean) {
+    fun setPlaylistMode(value: Boolean) {
         includeVideoPlaylist = value
         preview = null
         notice = ""
