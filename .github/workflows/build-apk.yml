@@ -22,17 +22,29 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
-      - name: Run tests and build APK
+      - name: Run tests and build APKs
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: Prepare and verify APK
+      - name: Prepare and verify APKs
         run: |
-          mkdir -p output
-          cp app/build/outputs/apk/debug/app-debug.apk output/VideoDownloaderPro.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/VideoDownloaderPro.apk
-          sha256sum output/VideoDownloaderPro.apk > output/SHA256.txt
+          set -e
+          mkdir -p output/arm64 output/armv7
+          cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk output/arm64/VideoDownloaderPro-ARM64.apk
+          cp app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk output/armv7/VideoDownloaderPro-ARMv7.apk
+          for apk in output/*/*.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+            (cd "$(dirname "$apk")" && sha256sum "$(basename "$apk")" > SHA256.txt)
+            unzip -l "$apk" | grep -E 'lib/[^/]+/libpython.so'
+            ls -lh "$apk"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: VideoDownloaderPro-APK
-          path: output/
+          name: VideoDownloaderPro-ARM64
+          path: output/arm64/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoDownloaderPro-ARMv7
+          path: output/armv7/
           if-no-files-found: error
           retention-days: 30

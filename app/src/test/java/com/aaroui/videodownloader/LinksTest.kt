@@ -23,4 +23,25 @@ class LinksTest {
         assertEquals(listOf("https://x.com/u/status/1", "https://fb.watch/a/"),
             Links.extract("See https://x.com/u/status/1, https://x.com/u/status/1 and https://fb.watch/a/"))
     }
+    @Test fun recognizesYouTubeAndShorts() {
+        assertEquals("YouTube", Links.platform("https://youtu.be/abcdefghijk"))
+        assertEquals("YouTube", Links.platform("https://m.youtube.com/shorts/abcdefghijk"))
+        assertEquals("YouTube", Links.platform("https://www.youtube.com/watch?v=abcdefghijk"))
+        assertNull(Links.platform("https://www.youtube.com/@somechannel"))
+        assertNull(Links.platform("https://youtube.com.evil.org/watch?v=abcdefghijk"))
+        assertNull(Links.platform("https://www.youtube.com/watch?v=not-valid"))
+    }
+    @Test fun playlistOnlyExpandsWithoutToggle() {
+        val list = "https://www.youtube.com/playlist?list=PL_example"
+        assertEquals("YouTube", Links.platform(list))
+        assertTrue(Links.isPlaylistOnly(list))
+        assertEquals(list, Links.playlistUrl(list, false))
+    }
+    @Test fun watchLinkDoesNotAccidentallyExpandPlaylist() {
+        val video = "https://youtu.be/abcdefghijk?list=PL_example"
+        assertTrue(Links.hasOptionalPlaylist(video))
+        assertNull(Links.playlistUrl(video, false))
+        assertEquals("https://www.youtube.com/playlist?list=PL_example", Links.playlistUrl(video, true))
+        assertEquals("https://www.youtube.com/watch?v=abcdefghijk", Links.singleVideoUrl(video))
+    }
 }

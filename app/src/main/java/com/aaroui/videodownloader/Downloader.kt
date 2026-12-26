@@ -22,7 +22,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-data class Preview(val title: String, val uploader: String, val thumbnail: String?, val duration: Int, val platform: String)
+data class Preview(val title: String, val uploader: String, val thumbnail: String?, val duration: Int, val platform: String, val playlistCount: Int? = null, val unavailable: Int = 0)
 data class Downloaded(val uri: String, val name: String, val mime: String, val bytes: Long, val timestamp: Long)
 enum class Quality(val code: Int) { BEST(0), HD(1080), SD(720), LOW(480), AUDIO(-1) }
 
@@ -42,6 +42,10 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         private set
     var approved by mutableStateOf(false)
     var quality by mutableStateOf(Quality.BEST)
+    var includeVideoPlaylist by mutableStateOf(false)
+        private set
+    var resolvingPlaylists by mutableStateOf(false)
+        private set
     var preview by mutableStateOf<Preview?>(null)
         private set
     var history by mutableStateOf(readHistory())
@@ -69,6 +73,13 @@ class Downloader(app: Application) : AndroidViewModel(app) {
 
     fun updateInput(value: String) {
         input = value.take(24000)
+        preview = null
+        notice = ""
+        detail = ""
+    }
+
+    fun setIncludeVideoPlaylist(value: Boolean) {
+        includeVideoPlaylist = value
         preview = null
         notice = ""
         detail = ""
@@ -148,16 +159,40 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun request(url: String) = YoutubeDLRequest(url)
+    private fun baseRequest(url: String) = YoutubeDLRequest(url)
         .addOption("--ignore-config")
-        .addOption("--no-playlist")
-        .addOption("--playlist-items", "1")
         .addOption("--socket-timeout", 25)
         .addOption("--retries", 2)
+
+    private fun request(url: String) = baseRequest(Links.singleVideoUrl(url))
+        .addOption("--no-playlist")
+        .addOption("--playlist-items", "1")
+
+    private fun loadPlaylist(url: String): PlaylistInfo {
+        // YouTube mixes are dynamic rather than a fixed list of videos.
+        if (Links.youtubePlaylistId(url)?.startsWith("RD") == true)
+            throw IllegalArgumentException("YouTube Mix is not a fixed playlist. Use a saved playlist instead.")
+        val jobId = UUID.randomUUID().toString()
+        processId = jobId
+        try {
+            if (cancelled.get()) throw InterruptedException("Cancelled")
+            val req = baseRequest(url)
+                .addOption("--yes-playlist")
+                .addOption("--flat-playlist")
+                .addOption("--skip-download")
+                .addOption("--dump-single-json")
+            val response = YoutubeDL.execute(req, jobId, redirectErrorStream = false)
+            return PlaylistParser.parse(response.out)
+        } finally {
+            processId = null
+        }
+    }
 
     fun analyze() {
         if (busy.isNotEmpty()) return
         val url = Links.extract(input).firstOrNull() ?: run { notice = "invalid"; return }
+        val playlistUrl = Links.playlistUrl(url, includeVideoPlaylist)
+        cancelled.set(false)
         busy = "preview"
         preview = null
         notice = ""
@@ -165,9 +200,15 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         worker.execute {
             try {
                 refreshEngine()
-                val info = YoutubeDL.getInfo(request(url))
-                val data = Preview(info.title ?: Links.platform(url).orEmpty(), info.uploader.orEmpty(),
-                    info.thumbnail?.takeIf { it.startsWith("https://") }, info.duration, Links.platform(url).orEmpty())
+                val data = if (playlistUrl != null) {
+                    val playlist = loadPlaylist(playlistUrl)
+                    Preview(playlist.title, playlist.uploader, playlist.thumbnail, 0, "YouTube",
+                        playlist.urls.size, playlist.unavailable)
+                } else {
+                    val info = YoutubeDL.getInfo(request(url))
+                    Preview(info.title ?: Links.platform(url).orEmpty(), info.uploader.orEmpty(),
+                        info.thumbnail?.takeIf { it.startsWith("https://") }, info.duration, Links.platform(url).orEmpty())
+                }
                 onMain { preview = data }
             } catch (e: Exception) {
                 onMain { notice = "preview_error"; detail = errorMessage(e) }
@@ -183,6 +224,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         if (links.isEmpty()) { notice = "invalid"; return }
         if (!approved) { notice = "rights"; return }
         val selected = quality
+        val includePlaylists = includeVideoPlaylist
         cancelled.set(false)
         busy = "download"
         notice = ""
@@ -190,12 +232,33 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         progress = 0f
         total = links.size
         index = 1
+        resolvingPlaylists = links.any { Links.playlistUrl(it, includePlaylists) != null }
         worker.execute {
             var successes = 0
             val errors = mutableListOf<String>()
+            val expanded = linkedSetOf<String>()
             try {
                 refreshEngine()
-                for ((position, url) in links.withIndex()) {
+                val handledPlaylists = mutableSetOf<String>()
+                for (url in links) {
+                    if (cancelled.get()) break
+                    val playlistUrl = Links.playlistUrl(url, includePlaylists)
+                    if (playlistUrl == null) {
+                        expanded.add(Links.singleVideoUrl(url))
+                    } else if (handledPlaylists.add(playlistUrl)) {
+                        try {
+                            val playlist = loadPlaylist(playlistUrl)
+                            expanded.addAll(playlist.urls)
+                            if (playlist.unavailable > 0) errors.add("YouTube playlist: ${playlist.unavailable} unavailable video(s)")
+                            if (playlist.urls.isEmpty()) errors.add("YouTube playlist: no available videos")
+                        } catch (e: Exception) {
+                            if (!cancelled.get()) errors.add("YouTube playlist: ${errorMessage(e)}")
+                        }
+                    }
+                }
+                onMain { resolvingPlaylists = false; total = expanded.size; index = if (expanded.isEmpty()) 0 else 1 }
+                // Download and save each entry separately. A failure or cancellation does not erase previous entries.
+                for ((position, url) in expanded.withIndex()) {
                     if (cancelled.get()) break
                     val jobId = UUID.randomUUID().toString()
                     val workDir = File(context.cacheDir, "job-$jobId")
@@ -244,9 +307,10 @@ class Downloader(app: Application) : AndroidViewModel(app) {
             } finally {
                 onMain {
                     busy = ""
+                    resolvingPlaylists = false
                     notice = when {
                         cancelled.get() -> "cancelled"
-                        successes == links.size -> "complete"
+                        successes > 0 && successes == expanded.size && errors.isEmpty() -> "complete"
                         successes > 0 -> "partial"
                         else -> "error"
                     }

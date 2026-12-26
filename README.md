@@ -4,7 +4,7 @@ An original Android application for saving videos you own or have permission to 
 
 ## Build
 
-Open **Actions → Build Android APK → Run workflow** (or push to main). After a successful run, download the **VideoDownloaderPro-APK** artifact, unzip it and install `VideoDownloaderPro.apk`. Android 10 or newer and ARM devices are supported.
+Open **Actions → Build Android APK → Run workflow** (or push to main). After a successful run, download the **VideoDownloaderPro-ARM64** artifact (modern 64-bit ARM phones) or **VideoDownloaderPro-ARMv7** (older 32-bit ARM phones), unzip it and install the APK. Android 10 or newer and ARM devices are supported.
 
 For local builds use Android SDK 35, JDK 17 and Gradle 8.9: `gradle :app:assembleDebug`.
 
@@ -12,7 +12,9 @@ This first version uses Android's debug signing key. Separate CI runners may gen
 
 ## Features
 
-- Paste or share public Instagram, TikTok, Facebook and X links, or direct HTTPS media URLs.
+- Paste or share authorized public YouTube (including Shorts and fixed playlists), Instagram, TikTok, Facebook and X links, or direct HTTPS media URLs.
+- YouTube playlist links queue each distinct available video separately; a video URL containing a playlist can be switched to full-list mode. Private or unavailable videos are skipped or reported. Dynamic YouTube Mixes are not supported.
+- Smaller ABI-specific APK builds preserve the native FFmpeg features without bundling both CPU architectures in one file.
 - Preview available metadata and select video quality; queue multiple links.
 - Save videos and authorized audio extracts to Android Downloads.
 - History with open, share, and remove actions; light/dark/system appearance.

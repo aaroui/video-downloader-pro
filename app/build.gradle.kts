@@ -11,10 +11,15 @@ android {
         applicationId = "com.aaroui.videodownloader"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        versionCode = 3
+        versionName = "0.2.0"
+    }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
     buildFeatures { compose = true }
@@ -42,4 +47,5 @@ dependencies {
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

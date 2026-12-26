@@ -184,6 +184,20 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                 }
                 if (links.isNotEmpty()) Text(tr(lang,"${links.size} lien(s) reconnu(s)","${links.size} recognized link(s)","${links.size} رابط"),
                     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                if (links.any(Links::isPlaylistOnly)) {
+                    Text(tr(lang,"Playlist YouTube : toutes les vidéos disponibles seront ajoutées à la file.",
+                        "YouTube playlist: all available videos will be queued.",
+                        "قائمة YouTube: ستضاف جميع الفيديوهات المتاحة إلى قائمة التحميل."),
+                        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
+                if (links.any(Links::hasOptionalPlaylist)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = vm.includeVideoPlaylist, onCheckedChange = vm::setIncludeVideoPlaylist, enabled = enabled)
+                        Text(tr(lang,"Télécharger aussi toute la playlist du lien vidéo",
+                            "Download the full playlist linked to the video",
+                            "تحميل القائمة كاملة المرتبطة برابط الفيديو"), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 vm.preview?.let { p -> PreviewCard(p, lang) }
                 Text(tr(lang,"Format et qualité","Format and quality","الصيغة والجودة"), fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -201,17 +215,24 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                 Button(onClick = { vm.beginDownload() }, enabled = enabled && links.isNotEmpty() && vm.approved, modifier = Modifier.fillMaxWidth().height(54.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White), shape = RoundedCornerShape(15.dp)) {
                     Icon(Icons.Outlined.FileDownload, null); Spacer(Modifier.width(8.dp))
-                    Text(tr(lang,"Télécharger","Download","تحميل"), fontWeight = FontWeight.Bold)
+                    Text(if(links.any { Links.playlistUrl(it, vm.includeVideoPlaylist) != null })
+                        tr(lang,"Télécharger la playlist","Download playlist","تحميل القائمة")
+                        else tr(lang,"Télécharger","Download","تحميل"), fontWeight = FontWeight.Bold)
                 }
                 if (vm.engineUpdating) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(tr(lang,"Mise à jour du moteur de téléchargement…","Updating the download engine…","جاري تحديث محرك التحميل…"))
                 } else if (vm.busy.isNotEmpty()) {
                     if (vm.busy == "download") {
-                        LinearProgressIndicator(progress = { vm.progress }, modifier = Modifier.fillMaxWidth().clip(CircleShape))
-                        Text(tr(lang,"Téléchargement ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
-                          "Downloading ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
-                          "تحميل ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%"))
+                        if(vm.resolvingPlaylists) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(tr(lang,"Lecture de la playlist…","Reading playlist…","جاري قراءة القائمة…"))
+                        } else {
+                            LinearProgressIndicator(progress = { vm.progress }, modifier = Modifier.fillMaxWidth().clip(CircleShape))
+                            Text(tr(lang,"Téléchargement ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
+                              "Downloading ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
+                              "تحميل ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%"))
+                        }
                         OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth()) { Text(tr(lang,"Annuler","Cancel","إلغاء")) }
                     } else if (vm.busy == "preview") {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -222,14 +243,18 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
             }
         }
         Text(tr(lang,"Plateformes","Platforms","المنصات"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Instagram" to Color(0xFFCE3979), "TikTok" to Color(0xFF202A3B), "Facebook" to Color(0xFF166FE5), "X" to Color(0xFF202A3B)).forEach { (name,color) ->
-                Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), onClick = onBrowse) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(color), contentAlignment = Alignment.Center) {
-                            Text(if(name=="Facebook") "f" else if(name=="TikTok") "♪" else if(name=="Instagram") "◎" else "X", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+        listOf("YouTube" to Color(0xFFDA2026), "Instagram" to Color(0xFFCE3979), "TikTok" to Color(0xFF202A3B),
+            "Facebook" to Color(0xFF166FE5), "X" to Color(0xFF202A3B)).chunked(3).forEach { platforms ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                platforms.forEach { (name,color) ->
+                    Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), onClick = onBrowse) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(color), contentAlignment = Alignment.Center) {
+                                if(name=="YouTube") Icon(Icons.Outlined.PlayArrow, null, tint = Color.White)
+                                else Text(if(name=="Facebook") "f" else if(name=="TikTok") "♪" else if(name=="Instagram") "◎" else "X", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                            }
+                            Text(name, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                         }
-                        Text(name, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -267,6 +292,13 @@ private fun PreviewCard(preview: Preview, lang: String) {
                 Text(preview.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(listOf(preview.uploader, if(preview.duration>0) "${preview.duration / 60}:%02d".format(preview.duration % 60) else "").filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                preview.playlistCount?.let { count ->
+                    Text(tr(lang,"${count} vidéo(s) disponibles","${count} available video(s)","${count} فيديو متاح"),
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    if (preview.unavailable > 0) Text(tr(lang,"${preview.unavailable} indisponible(s)",
+                        "${preview.unavailable} unavailable","${preview.unavailable} غير متاح"),
+                        style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }
@@ -410,7 +442,7 @@ private fun SettingsPage(vm: Downloader) {
             }
         }
         HorizontalDivider()
-        Text("Video Downloader Pro · 0.1.1", fontWeight = FontWeight.Medium)
+        Text("Video Downloader Pro · 0.2.0", fontWeight = FontWeight.Medium)
         Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Aucun compte social n'est nécessaire dans l'application.",
             "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. No social account is required in the app.",
             "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. لا يلزم حساب تواصل اجتماعي داخل التطبيق."),
@@ -434,9 +466,12 @@ private fun BrowserPage(vm: Downloader, select: (String) -> Unit) {
                     placeholder = { Text("https://…") }, shape = RoundedCornerShape(12.dp))
                 IconButton(onClick = { if (address.startsWith("https://")) { current = address; webView?.loadUrl(address) } }) { Icon(Icons.Outlined.ArrowForward, tr(lang,"Ouvrir","Go","افتح")) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf("Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/", "Facebook" to "https://www.facebook.com/", "X" to "https://x.com/").forEach { (name,url) ->
-                    OutlinedButton(onClick = { address = url; current = url; webView?.loadUrl(url) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 1.dp)) { Text(name, maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize) }
+            listOf("YouTube" to "https://www.youtube.com/", "Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/",
+                "Facebook" to "https://www.facebook.com/", "X" to "https://x.com/").chunked(3).forEach { platforms ->
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                    platforms.forEach { (name,url) ->
+                        OutlinedButton(onClick = { address = url; current = url; webView?.loadUrl(url) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 1.dp)) { Text(name, maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize) }
+                    }
                 }
             }
             Button(onClick = { select(current) }, enabled = Links.extract(current).isNotEmpty() && vm.busy.isEmpty(), modifier = Modifier.fillMaxWidth()) {
