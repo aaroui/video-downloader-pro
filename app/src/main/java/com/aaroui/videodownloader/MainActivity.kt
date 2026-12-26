@@ -203,14 +203,17 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                     Icon(Icons.Outlined.FileDownload, null); Spacer(Modifier.width(8.dp))
                     Text(tr(lang,"Télécharger","Download","تحميل"), fontWeight = FontWeight.Bold)
                 }
-                if (vm.busy.isNotEmpty()) {
+                if (vm.engineUpdating) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(tr(lang,"Mise à jour du moteur de téléchargement…","Updating the download engine…","جاري تحديث محرك التحميل…"))
+                } else if (vm.busy.isNotEmpty()) {
                     if (vm.busy == "download") {
                         LinearProgressIndicator(progress = { vm.progress }, modifier = Modifier.fillMaxWidth().clip(CircleShape))
                         Text(tr(lang,"Téléchargement ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
                           "Downloading ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
                           "تحميل ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%"))
                         OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth()) { Text(tr(lang,"Annuler","Cancel","إلغاء")) }
-                    } else {
+                    } else if (vm.busy == "preview") {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text(tr(lang,"Recherche des informations…","Getting media information…","جاري جلب المعلومات…"))
                     }
@@ -272,6 +275,7 @@ private fun PreviewCard(preview: Preview, lang: String) {
 @Composable
 private fun Notice(vm: Downloader) {
     val l = vm.language
+    val context = LocalContext.current
     val message = when(vm.notice) {
         "complete" -> tr(l,"Téléchargement terminé. Retrouvez vos fichiers dans Historique.","Download complete. Find your files in History.","اكتمل التحميل. تجد الملفات في السجل.")
         "partial" -> tr(l,"Certains fichiers ont été téléchargés.","Some files were downloaded.","تم تنزيل بعض الملفات.")
@@ -285,7 +289,17 @@ private fun Notice(vm: Downloader) {
         shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(message, fontWeight = FontWeight.Medium)
-            if(vm.detail.isNotEmpty()) Text(vm.detail, style = MaterialTheme.typography.bodySmall, maxLines = 5, overflow = TextOverflow.Ellipsis)
+            if(vm.detail.isNotEmpty()) {
+                Text(vm.detail, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Video Downloader Pro", vm.detail))
+                }) {
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr(l,"Copier l’erreur","Copy error","نسخ الخطأ"))
+                }
+            }
         }
     }
 }
@@ -368,8 +382,35 @@ private fun SettingsPage(vm: Downloader) {
                 }
             }
         }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(tr(lang,"Moteur de téléchargement","Download engine","محرك التحميل"), fontWeight = FontWeight.Bold)
+                Text("yt-dlp " + vm.engineVersion.ifBlank { tr(lang,"(intégré)","(bundled)","(مدمج)") },
+                    style = MaterialTheme.typography.bodyMedium)
+                Text(tr(lang,"Vérification automatique quotidienne. Utilisez le bouton pour forcer une mise à jour.",
+                    "Checks for updates daily. Use the button to check now.",
+                    "التحقق من التحديثات يومياً. استعمل الزر للتحقق الآن."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(onClick = vm::updateEngine, enabled = vm.busy.isEmpty(), modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                    Text(tr(lang,"Mettre à jour","Update engine","تحديث المحرك"))
+                }
+                if (vm.engineUpdating || vm.busy == "engine") {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else if (vm.engineStatus.isNotBlank()) {
+                    Text(when(vm.engineStatus) {
+                        "updated" -> tr(lang,"Moteur mis à jour.","Engine updated.","تم تحديث المحرك.")
+                        "up_to_date" -> tr(lang,"Moteur déjà à jour.","Engine is up to date.","المحرك مُحدَّث.")
+                        else -> tr(lang,"Mise à jour indisponible. Le moteur précédent est conservé si possible.",
+                            "Update unavailable. The previous engine is kept if possible.",
+                            "التحديث غير متاح. تم الاحتفاظ بالمحرك السابق إن أمكن.")
+                    }, style = MaterialTheme.typography.bodySmall)
+                    if (vm.engineDetail.isNotBlank()) Text(vm.engineDetail, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         HorizontalDivider()
-        Text("Video Downloader Pro · 0.1.0", fontWeight = FontWeight.Medium)
+        Text("Video Downloader Pro · 0.1.1", fontWeight = FontWeight.Medium)
         Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Aucun compte social n'est nécessaire dans l'application.",
             "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. No social account is required in the app.",
             "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. لا يلزم حساب تواصل اجتماعي داخل التطبيق."),

@@ -58,6 +58,14 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         private set
     var detail by mutableStateOf("")
         private set
+    var engineVersion by mutableStateOf(prefs.getString("engine_version", "") ?: "")
+        private set
+    var engineUpdating by mutableStateOf(false)
+        private set
+    var engineStatus by mutableStateOf("")
+        private set
+    var engineDetail by mutableStateOf("")
+        private set
 
     fun updateInput(value: String) {
         input = value.take(24000)
@@ -78,9 +86,72 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun readEngineVersion(): String {
+        val request = YoutubeDLRequest(emptyList<String>()).addOption("--version")
+        val response = YoutubeDL.execute(request, redirectErrorStream = false)
+        return response.out.lineSequence().map { it.trim() }
+            .lastOrNull { it.matches(Regex("[0-9]{4}\\.[0-9]{1,2}\\.[0-9]{1,2}.*")) }
+            ?: throw IllegalStateException("Could not verify yt-dlp version")
+    }
+
+    private fun rememberEngineVersion(version: String) {
+        prefs.edit().putString("engine_version", version).apply()
+        onMain { engineVersion = version }
+    }
+
+    // Called only by the single background worker, so no download runs during an update.
+    private fun refreshEngine(force: Boolean = false) {
+        initialize()
+        val now = System.currentTimeMillis()
+        val lastSuccess = prefs.getLong("last_engine_success", 0L)
+        val lastAttempt = prefs.getLong("last_engine_attempt", 0L)
+        if (!force && (now - lastSuccess < 24 * 60 * 60 * 1000L || now - lastAttempt < 15 * 60 * 1000L)) return
+        prefs.edit().putLong("last_engine_attempt", now).apply()
+        onMain { engineUpdating = true; engineStatus = ""; engineDetail = "" }
+
+        // Keep the bundled or previously working core if the update is incompatible.
+        val binary = File(File(File(context.noBackupFilesDir, YoutubeDL.baseName), YoutubeDL.ytdlpDirName), YoutubeDL.ytdlpBin)
+        val backup = File(context.cacheDir, "yt-dlp-before-update")
+        try {
+            val before = readEngineVersion()
+            rememberEngineVersion(before)
+            binary.copyTo(backup, overwrite = true)
+            YoutubeDL.updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+            val after = readEngineVersion()
+            rememberEngineVersion(after)
+            prefs.edit().putLong("last_engine_success", now).apply()
+            onMain { engineStatus = if (after != before) "updated" else "up_to_date" }
+        } catch (e: Exception) {
+            try {
+                if (backup.isFile && backup.length() > 0) {
+                    binary.parentFile?.mkdirs()
+                    backup.copyTo(binary, overwrite = true)
+                }
+                rememberEngineVersion(readEngineVersion())
+            } catch (_: Exception) { /* Original error is retained below. */ }
+            onMain { engineStatus = "update_failed"; engineDetail = EngineDiagnostics.format(e.message ?: e.javaClass.simpleName) }
+        } finally {
+            backup.delete()
+            onMain { engineUpdating = false }
+        }
+    }
+
+    fun updateEngine() {
+        if (busy.isNotEmpty()) return
+        busy = "engine"
+        engineStatus = ""
+        engineDetail = ""
+        worker.execute {
+            try { refreshEngine(force = true) }
+            catch (e: Exception) { onMain { engineStatus = "update_failed"; engineDetail = errorMessage(e) } }
+            finally { onMain { busy = "" } }
+        }
+    }
+
     private fun request(url: String) = YoutubeDLRequest(url)
         .addOption("--ignore-config")
         .addOption("--no-playlist")
+        .addOption("--playlist-items", "1")
         .addOption("--socket-timeout", 25)
         .addOption("--retries", 2)
 
@@ -93,7 +164,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         detail = ""
         worker.execute {
             try {
-                initialize()
+                refreshEngine()
                 val info = YoutubeDL.getInfo(request(url))
                 val data = Preview(info.title ?: Links.platform(url).orEmpty(), info.uploader.orEmpty(),
                     info.thumbnail?.takeIf { it.startsWith("https://") }, info.duration, Links.platform(url).orEmpty())
@@ -123,7 +194,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
             var successes = 0
             val errors = mutableListOf<String>()
             try {
-                initialize()
+                refreshEngine()
                 for ((position, url) in links.withIndex()) {
                     if (cancelled.get()) break
                     val jobId = UUID.randomUUID().toString()
@@ -135,7 +206,6 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                             .addOption("--newline")
                             .addOption("--no-mtime")
                             .addOption("--no-overwrites")
-                            .addOption("--max-downloads", 1)
                             .addOption("--windows-filenames")
                             .addOption("-o", File(workDir, "%(title).120B.%(ext)s").absolutePath)
                         if (selected == Quality.AUDIO) {
@@ -180,7 +250,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                         successes > 0 -> "partial"
                         else -> "error"
                     }
-                    detail = errors.joinToString("\n").take(900)
+                    detail = errors.joinToString("\n").take(4000)
                     if (successes > 0) progress = 1f
                 }
             }
@@ -259,7 +329,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     }
 
     private fun errorMessage(e: Exception): String =
-        (e.message ?: e.javaClass.simpleName).replace(Regex("https?://[^\\s<>]+"), "[URL]").take(350)
+        EngineDiagnostics.format(e.message ?: e.javaClass.simpleName)
 
     override fun onCleared() {
         cancelled.set(true)

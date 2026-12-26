@@ -16,6 +16,8 @@ This first version uses Android's debug signing key. Separate CI runners may gen
 - Preview available metadata and select video quality; queue multiple links.
 - Save videos and authorized audio extracts to Android Downloads.
 - History with open, share, and remove actions; light/dark/system appearance.
+- Automatic daily yt-dlp update checks and a manual update button in Settings.
+- Improved errors with copyable diagnostics.
 - In-app public-web browsing. No login data or cookies are exported to the download engine.
 
 The download engine is based on [yt-dlp](https://github.com/yt-dlp/yt-dlp) through [youtubedl-android](https://github.com/yausername/youtubedl-android) and FFmpeg. Platform support varies and can break when websites change. The app does not bypass DRM or access private content. Use it only for material you are entitled to save, in accordance with the applicable terms and law. Third-party packages retain their original licenses.
