@@ -1,0 +1,270 @@
+package com.aaroui.videodownloader
+
+import android.app.Application
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class Preview(val title: String, val uploader: String, val thumbnail: String?, val duration: Int, val platform: String)
+data class Downloaded(val uri: String, val name: String, val mime: String, val bytes: Long, val timestamp: Long)
+enum class Quality(val code: Int) { BEST(0), HD(1080), SD(720), LOW(480), AUDIO(-1) }
+
+class Downloader(app: Application) : AndroidViewModel(app) {
+    private val context = app.applicationContext
+    private val prefs = context.getSharedPreferences("video_downloader", Context.MODE_PRIVATE)
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val cancelled = AtomicBoolean(false)
+    @Volatile private var processId: String? = null
+    private var initialized = false
+
+    var input by mutableStateOf("")
+    var language by mutableStateOf(prefs.getString("lang", "fr") ?: "fr")
+        private set
+    var appearance by mutableStateOf(prefs.getString("appearance", "system") ?: "system")
+        private set
+    var approved by mutableStateOf(false)
+    var quality by mutableStateOf(Quality.BEST)
+    var preview by mutableStateOf<Preview?>(null)
+        private set
+    var history by mutableStateOf(readHistory())
+        private set
+    var busy by mutableStateOf("")
+        private set
+    var progress by mutableStateOf(0f)
+        private set
+    var index by mutableStateOf(0)
+        private set
+    var total by mutableStateOf(0)
+        private set
+    var notice by mutableStateOf("")
+        private set
+    var detail by mutableStateOf("")
+        private set
+
+    fun updateInput(value: String) {
+        input = value.take(24000)
+        preview = null
+        notice = ""
+        detail = ""
+    }
+
+    fun setLang(value: String) { language = value; prefs.edit().putString("lang", value).apply() }
+    fun setTheme(value: String) { appearance = value; prefs.edit().putString("appearance", value).apply() }
+
+    private fun onMain(block: () -> Unit) { main.post { block() } }
+    private fun initialize() {
+        if (!initialized) {
+            YoutubeDL.init(context)
+            FFmpeg.init(context)
+            initialized = true
+        }
+    }
+
+    private fun request(url: String) = YoutubeDLRequest(url)
+        .addOption("--ignore-config")
+        .addOption("--no-playlist")
+        .addOption("--socket-timeout", 25)
+        .addOption("--retries", 2)
+
+    fun analyze() {
+        if (busy.isNotEmpty()) return
+        val url = Links.extract(input).firstOrNull() ?: run { notice = "invalid"; return }
+        busy = "preview"
+        preview = null
+        notice = ""
+        detail = ""
+        worker.execute {
+            try {
+                initialize()
+                val info = YoutubeDL.getInfo(request(url))
+                val data = Preview(info.title ?: Links.platform(url).orEmpty(), info.uploader.orEmpty(),
+                    info.thumbnail?.takeIf { it.startsWith("https://") }, info.duration, Links.platform(url).orEmpty())
+                onMain { preview = data }
+            } catch (e: Exception) {
+                onMain { notice = "preview_error"; detail = errorMessage(e) }
+            } finally {
+                onMain { busy = "" }
+            }
+        }
+    }
+
+    fun beginDownload() {
+        if (busy.isNotEmpty()) return
+        val links = Links.extract(input)
+        if (links.isEmpty()) { notice = "invalid"; return }
+        if (!approved) { notice = "rights"; return }
+        val selected = quality
+        cancelled.set(false)
+        busy = "download"
+        notice = ""
+        detail = ""
+        progress = 0f
+        total = links.size
+        index = 1
+        worker.execute {
+            var successes = 0
+            val errors = mutableListOf<String>()
+            try {
+                initialize()
+                for ((position, url) in links.withIndex()) {
+                    if (cancelled.get()) break
+                    val jobId = UUID.randomUUID().toString()
+                    val workDir = File(context.cacheDir, "job-$jobId")
+                    try {
+                        if (!workDir.mkdirs()) throw IllegalStateException("Unable to create temporary folder")
+                        onMain { index = position + 1; progress = 0f }
+                        val req = request(url)
+                            .addOption("--newline")
+                            .addOption("--no-mtime")
+                            .addOption("--no-overwrites")
+                            .addOption("--max-downloads", 1)
+                            .addOption("--windows-filenames")
+                            .addOption("-o", File(workDir, "%(title).120B.%(ext)s").absolutePath)
+                        if (selected == Quality.AUDIO) {
+                            req.addOption("-x").addOption("--audio-format", "mp3").addOption("--audio-quality", "0")
+                        } else {
+                            val cap = if (selected.code > 0) "[height<=${selected.code}]" else ""
+                            val format = "bv*${cap}[ext=mp4]+ba[ext=m4a]/b${cap}[ext=mp4]/bv*${cap}+ba/b${cap}"
+                            req.addOption("-f", format).addOption("--merge-output-format", "mp4/mkv")
+                        }
+                        processId = jobId
+                        if (cancelled.get()) break
+                        YoutubeDL.execute(req, jobId, redirectErrorStream = false) { percentage, _, _ ->
+                            if (percentage.isFinite() && percentage >= 0f)
+                                onMain { progress = (percentage / 100f).coerceIn(0f, 1f) }
+                        }
+                        if (cancelled.get()) break
+                        val media = workDir.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && mimeFor(it.extension) != null }
+                        if (media.isEmpty()) throw IllegalStateException("No completed media file")
+                        val result = media.maxByOrNull { it.length() } ?: error("No media")
+                        val saved = save(result, mimeFor(result.extension)!!)
+                        successes++
+                        onMain {
+                            history = listOf(saved) + history
+                            persistHistory()
+                            progress = 1f
+                        }
+                    } catch (e: Exception) {
+                        if (!cancelled.get()) errors.add("${position + 1}: ${errorMessage(e)}")
+                    } finally {
+                        processId = null
+                        workDir.deleteRecursively()
+                    }
+                }
+            } catch (e: Exception) {
+                errors.add(errorMessage(e))
+            } finally {
+                onMain {
+                    busy = ""
+                    notice = when {
+                        cancelled.get() -> "cancelled"
+                        successes == links.size -> "complete"
+                        successes > 0 -> "partial"
+                        else -> "error"
+                    }
+                    detail = errors.joinToString("\n").take(900)
+                    if (successes > 0) progress = 1f
+                }
+            }
+        }
+    }
+
+    fun cancel() {
+        if (busy != "download") return
+        cancelled.set(true)
+        val id = processId ?: return
+        Thread {
+            try { YoutubeDL.destroyProcessById(id) } catch (_: Exception) {}
+        }.start()
+    }
+
+    private fun save(file: File, mime: String): Downloaded {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/VideoDownloaderPro")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Android could not create the download")
+        try {
+            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                ?: throw IllegalStateException("Android could not write the download")
+            resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            return Downloaded(uri.toString(), file.name, mime, file.length(), System.currentTimeMillis())
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    private fun mimeFor(extension: String): String? = when (extension.lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "mov" -> "video/quicktime"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "opus", "ogg" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        "aac" -> "audio/aac"
+        else -> null
+    }
+
+    fun remove(item: Downloaded, deleteFile: Boolean) {
+        if (deleteFile) {
+            try { context.contentResolver.delete(Uri.parse(item.uri), null, null) }
+            catch (e: Exception) { notice = "error"; detail = errorMessage(e); return }
+        }
+        history = history.filterNot { it.uri == item.uri }
+        persistHistory()
+    }
+
+    private fun readHistory(): List<Downloaded> {
+        return try {
+            val array = JSONArray(prefs.getString("history", "[]"))
+            (0 until array.length()).map {
+                val o = array.getJSONObject(it)
+                Downloaded(o.getString("uri"), o.getString("name"), o.getString("mime"), o.getLong("bytes"), o.getLong("time"))
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun persistHistory() {
+        val array = JSONArray()
+        history.forEach {
+            array.put(JSONObject().put("uri", it.uri).put("name", it.name).put("mime", it.mime)
+                .put("bytes", it.bytes).put("time", it.timestamp))
+        }
+        prefs.edit().putString("history", array.toString()).apply()
+    }
+
+    private fun errorMessage(e: Exception): String =
+        (e.message ?: e.javaClass.simpleName).replace(Regex("https?://[^\\s<>]+"), "[URL]").take(350)
+
+    override fun onCleared() {
+        cancelled.set(true)
+        processId?.let { id -> Thread { try { YoutubeDL.destroyProcessById(id) } catch (_: Exception) {} }.start() }
+        worker.shutdown()
+        super.onCleared()
+    }
+}

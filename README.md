@@ -1,3 +1,21 @@
 # Video Downloader Pro
 
-Android application project.
+An original Android application for saving videos you own or have permission to download. French is the default language; English and Arabic are also available. No hosted backend or social-account credentials are required.
+
+## Build
+
+Open **Actions → Build Android APK → Run workflow** (or push to main). After a successful run, download the **VideoDownloaderPro-APK** artifact, unzip it and install `VideoDownloaderPro.apk`. Android 10 or newer and ARM devices are supported.
+
+For local builds use Android SDK 35, JDK 17 and Gradle 8.9: `gradle :app:assembleDebug`.
+
+This first version uses Android's debug signing key. Separate CI runners may generate different signing keys, so a production release key must be configured securely before distributing regular updates. Never commit signing keys or passwords to a public repository.
+
+## Features
+
+- Paste or share public Instagram, TikTok, Facebook and X links, or direct HTTPS media URLs.
+- Preview available metadata and select video quality; queue multiple links.
+- Save videos and authorized audio extracts to Android Downloads.
+- History with open, share, and remove actions; light/dark/system appearance.
+- In-app public-web browsing. No login data or cookies are exported to the download engine.
+
+The download engine is based on [yt-dlp](https://github.com/yt-dlp/yt-dlp) through [youtubedl-android](https://github.com/yausername/youtubedl-android) and FFmpeg. Platform support varies and can break when websites change. The app does not bypass DRM or access private content. Use it only for material you are entitled to save, in accordance with the applicable terms and law. Third-party packages retain their original licenses.

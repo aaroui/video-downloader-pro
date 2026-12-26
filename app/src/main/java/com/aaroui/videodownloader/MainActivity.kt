@@ -1,0 +1,425 @@
+package com.aaroui.videodownloader
+
+import android.annotation.SuppressLint
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    private val downloader: Downloader by viewModels()
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        receive(intent)
+        setContent { DownloaderApp(downloader) }
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receive(intent)
+    }
+    private fun receive(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain" && downloader.busy.isEmpty()) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            if (text.isNotBlank()) downloader.updateInput(text)
+        }
+    }
+}
+
+private fun tr(lang: String, fr: String, en: String, ar: String) = when(lang) {
+    "en" -> en; "ar" -> ar; else -> fr
+}
+
+private val Blue = Color(0xFF2868F4)
+private val Accent = Color(0xFF87AAFF)
+private val Navy = Color(0xFF0B1220)
+private val DarkCard = Color(0xFF152138)
+private val LightBg = Color(0xFFF1F5FC)
+private val lightColors = lightColorScheme(
+    primary = Blue, onPrimary = Color.White, secondary = Color(0xFF2854A5),
+    background = LightBg, surface = Color.White, surfaceVariant = Color(0xFFE5ECF7),
+    onBackground = Color(0xFF111B30), onSurface = Color(0xFF142037),
+    onSurfaceVariant = Color(0xFF52627C), outline = Color(0xFFA1B1C9)
+)
+private val darkColors = darkColorScheme(
+    primary = Accent, onPrimary = Color(0xFF09204E), secondary = Color(0xFF7FD8CE),
+    background = Navy, surface = DarkCard, surfaceVariant = Color(0xFF22324C),
+    onBackground = Color(0xFFF0F5FF), onSurface = Color(0xFFF0F5FF),
+    onSurfaceVariant = Color(0xFFB8C6DD), outline = Color(0xFF667C9B)
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DownloaderApp(vm: Downloader) {
+    val lang = vm.language
+    val dark = when (vm.appearance) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var lastInput by remember { mutableStateOf(vm.input) }
+    LaunchedEffect(vm.input) {
+        if (lastInput != vm.input && page != 0 && vm.busy.isEmpty()) page = 0
+        lastInput = vm.input
+    }
+    MaterialTheme(colorScheme = if (dark) darkColors else lightColors) {
+        CompositionLocalProvider(LocalLayoutDirection provides if (lang == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(Blue), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = Color.White)
+                                }
+                                Text("Video Downloader Pro", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    )
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                        val labels = listOf(tr(lang,"Accueil","Home","الرئيسية"), tr(lang,"Navigateur","Browser","المتصفح"),
+                            tr(lang,"Historique","History","السجل"), tr(lang,"Réglages","Settings","الإعدادات"))
+                        val icons = listOf(Icons.Outlined.Home, Icons.Outlined.Language, Icons.Outlined.Folder, Icons.Outlined.Settings)
+                        labels.forEachIndexed { i, label ->
+                            NavigationBarItem(selected = page == i, onClick = { page = i }, icon = { Icon(icons[i], null) },
+                                label = { Text(label, maxLines = 1) })
+                        }
+                    }
+                }
+            ) { padding ->
+                Box(Modifier.fillMaxSize().padding(padding)) {
+                    when (page) {
+                        0 -> Home(vm, onBrowse = { page = 1 })
+                        1 -> BrowserPage(vm) { url -> vm.updateInput(url); page = 0 }
+                        2 -> HistoryPage(vm)
+                        3 -> SettingsPage(vm)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Home(vm: Downloader, onBrowse: () -> Unit) {
+    val lang = vm.language
+    val context = LocalContext.current
+    val links = remember(vm.input) { Links.extract(vm.input) }
+    val enabled = vm.busy.isEmpty()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(Color(0xFF1445B9), Color(0xFF3479FE)))).padding(22.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Icon(Icons.Outlined.DownloadForOffline, null, Modifier.size(34.dp), tint = Color.White)
+                Text(tr(lang,"Vos vidéos, hors ligne.","Your videos, offline.","فيديوهاتك بلا إنترنت."), color = Color.White,
+                    fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.headlineSmall)
+                Text(tr(lang,"Collez un lien ou partagez-le depuis une application.","Paste a link or share it from an app.","ألصق رابطاً أو شاركه من تطبيق آخر."),
+                    color = Color(0xFFE0EAFF), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(22.dp)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(tr(lang,"Lien vidéo","Video link","رابط الفيديو"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(value = vm.input, onValueChange = vm::updateInput, modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled, minLines = 3, maxLines = 5, shape = RoundedCornerShape(16.dp),
+                    placeholder = { Text(tr(lang,"https://… (un ou plusieurs liens)","https://… (one or more links)","https://… (رابط أو عدة روابط)")) },
+                    trailingIcon = { if (vm.input.isNotBlank()) IconButton(onClick = { vm.updateInput("") }, enabled = enabled) { Icon(Icons.Outlined.Close, tr(lang,"Effacer","Clear","مسح")) } })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val pasted = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        if (pasted.isNotBlank()) vm.updateInput(if (vm.input.isBlank()) pasted else vm.input + "\n" + pasted)
+                    }, modifier = Modifier.weight(1f), enabled = enabled) {
+                        Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp))
+                        Text(tr(lang,"Coller","Paste","لصق"))
+                    }
+                    OutlinedButton(onClick = { vm.analyze() }, modifier = Modifier.weight(1f), enabled = enabled && links.isNotEmpty()) {
+                        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp))
+                        Text(tr(lang,"Aperçu","Preview","معاينة"))
+                    }
+                }
+                if (links.isNotEmpty()) Text(tr(lang,"${links.size} lien(s) reconnu(s)","${links.size} recognized link(s)","${links.size} رابط"),
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                vm.preview?.let { p -> PreviewCard(p, lang) }
+                Text(tr(lang,"Format et qualité","Format and quality","الصيغة والجودة"), fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    Quality.entries.take(3).forEach { quality -> QualityChip(vm, quality, lang, Modifier.weight(1f)) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Quality.entries.drop(3).forEach { quality -> QualityChip(vm, quality, lang, Modifier.weight(1f)) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = vm.approved, onCheckedChange = { vm.approved = it }, enabled = enabled)
+                    Text(tr(lang,"Je possède ce contenu ou j'ai l'autorisation de le télécharger.",
+                        "I own this content or have permission to download it.",
+                        "أملك هذا المحتوى أو لدي إذن بتحميله."), style = MaterialTheme.typography.bodySmall)
+                }
+                Button(onClick = { vm.beginDownload() }, enabled = enabled && links.isNotEmpty() && vm.approved, modifier = Modifier.fillMaxWidth().height(54.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White), shape = RoundedCornerShape(15.dp)) {
+                    Icon(Icons.Outlined.FileDownload, null); Spacer(Modifier.width(8.dp))
+                    Text(tr(lang,"Télécharger","Download","تحميل"), fontWeight = FontWeight.Bold)
+                }
+                if (vm.busy.isNotEmpty()) {
+                    if (vm.busy == "download") {
+                        LinearProgressIndicator(progress = { vm.progress }, modifier = Modifier.fillMaxWidth().clip(CircleShape))
+                        Text(tr(lang,"Téléchargement ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
+                          "Downloading ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
+                          "تحميل ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%"))
+                        OutlinedButton(onClick = { vm.cancel() }, modifier = Modifier.fillMaxWidth()) { Text(tr(lang,"Annuler","Cancel","إلغاء")) }
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(tr(lang,"Recherche des informations…","Getting media information…","جاري جلب المعلومات…"))
+                    }
+                }
+                if (vm.notice.isNotEmpty()) Notice(vm)
+            }
+        }
+        Text(tr(lang,"Plateformes","Platforms","المنصات"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Instagram" to Color(0xFFCE3979), "TikTok" to Color(0xFF202A3B), "Facebook" to Color(0xFF166FE5), "X" to Color(0xFF202A3B)).forEach { (name,color) ->
+                Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), onClick = onBrowse) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(color), contentAlignment = Alignment.Center) {
+                            Text(if(name=="Facebook") "f" else if(name=="TikTok") "♪" else if(name=="Instagram") "◎" else "X", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                        }
+                        Text(name, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+        Text(tr(lang,"Les liens privés ou protégés ne sont pas pris en charge. Certains liens publics peuvent aussi être indisponibles.",
+            "Private or protected links are not supported. Some public links may also be unavailable.",
+            "الروابط الخاصة أو المحمية غير مدعومة. بعض الروابط العامة قد تكون غير متاحة أيضاً."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun QualityChip(vm: Downloader, quality: Quality, lang: String, modifier: Modifier) {
+    val label = when (quality) {
+        Quality.BEST -> tr(lang,"Max","Best","الأفضل")
+        Quality.AUDIO -> "MP3"
+        else -> "${quality.code}p"
+    }
+    FilterChip(selected = vm.quality == quality, onClick = { vm.quality = quality },
+        label = { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Text(label, maxLines = 1) } },
+        enabled = vm.busy.isEmpty(), modifier = modifier)
+}
+
+@Composable
+private fun PreviewCard(preview: Preview, lang: String) {
+    Surface(shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(width = 100.dp, height = 76.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.PlayCircle, null, tint = MaterialTheme.colorScheme.primary)
+                preview.thumbnail?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(preview.platform, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                Text(preview.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOf(preview.uploader, if(preview.duration>0) "${preview.duration / 60}:%02d".format(preview.duration % 60) else "").filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Notice(vm: Downloader) {
+    val l = vm.language
+    val message = when(vm.notice) {
+        "complete" -> tr(l,"Téléchargement terminé. Retrouvez vos fichiers dans Historique.","Download complete. Find your files in History.","اكتمل التحميل. تجد الملفات في السجل.")
+        "partial" -> tr(l,"Certains fichiers ont été téléchargés.","Some files were downloaded.","تم تنزيل بعض الملفات.")
+        "cancelled" -> tr(l,"Téléchargement annulé.","Download canceled.","تم إلغاء التحميل.")
+        "invalid" -> tr(l,"Lien HTTPS non reconnu.","Unrecognized HTTPS link.","رابط HTTPS غير معروف.")
+        "rights" -> tr(l,"Confirmez votre autorisation.","Confirm you have permission.","أكد أن لديك الإذن.")
+        "preview_error" -> tr(l,"Aperçu indisponible pour ce lien.","Preview unavailable for this link.","المعاينة غير متاحة لهذا الرابط.")
+        else -> tr(l,"Impossible de terminer le téléchargement.","Unable to complete the download.","تعذر إكمال التحميل.")
+    }
+    Surface(color = if(vm.notice == "complete") MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(message, fontWeight = FontWeight.Medium)
+            if(vm.detail.isNotEmpty()) Text(vm.detail, style = MaterialTheme.typography.bodySmall, maxLines = 5, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun HistoryPage(vm: Downloader) {
+    val lang = vm.language
+    val ctx = LocalContext.current
+    var removing by remember { mutableStateOf<Downloaded?>(null) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(tr(lang,"Téléchargements","Downloads","التحميلات"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text("Downloads / VideoDownloaderPro", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (vm.history.isEmpty()) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Icon(Icons.Outlined.FolderOpen, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(12.dp))
+                Text(tr(lang,"Aucun téléchargement","No downloads yet","لا توجد تحميلات"), fontWeight = FontWeight.SemiBold)
+            }
+        } else LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            items(vm.history, key = { it.uri }) { item ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(17.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(if(item.mime.startsWith("audio")) Icons.Outlined.MusicNote else Icons.Outlined.Movie, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                            Text("${String.format(Locale.US, "%.1f", item.bytes / 1048576.0)} MB · ${DateFormat.getDateInstance().format(Date(item.timestamp))}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        }
+                        IconButton(onClick = { sendIntent(ctx, Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(item.uri), item.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), lang) }) {
+                            Icon(Icons.Outlined.PlayArrow, tr(lang,"Ouvrir","Open","فتح"))
+                        }
+                        IconButton(onClick = { sendIntent(ctx, Intent.createChooser(Intent(Intent.ACTION_SEND).setType(item.mime).putExtra(Intent.EXTRA_STREAM, Uri.parse(item.uri))
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), tr(lang,"Partager","Share","مشاركة")), lang) }) {
+                            Icon(Icons.Outlined.Share, tr(lang,"Partager","Share","مشاركة"))
+                        }
+                        IconButton(onClick = { removing = item }) { Icon(Icons.Outlined.DeleteOutline, tr(lang,"Supprimer","Remove","حذف")) }
+                    }
+                }
+            }
+        }
+    }
+    removing?.let { item ->
+        AlertDialog(onDismissRequest = { removing = null }, title = { Text(tr(lang,"Supprimer ce téléchargement ?","Remove this download?","حذف هذا التحميل؟")) },
+            text = { Text(tr(lang,"Retirez l'entrée ou supprimez aussi le fichier du téléphone.","Remove the history entry or delete the file from your phone too.","احذف السجل فقط أو الملف أيضاً من الهاتف.")) },
+            confirmButton = { TextButton(onClick = { vm.remove(item, true); removing = null }) { Text(tr(lang,"Supprimer le fichier","Delete file","حذف الملف")) } },
+            dismissButton = { TextButton(onClick = { vm.remove(item, false); removing = null }) { Text(tr(lang,"Historique seulement","History only","السجل فقط")) } })
+    }
+}
+
+private fun sendIntent(ctx: Context, intent: Intent, lang: String) {
+    try { ctx.startActivity(intent) } catch (_: Exception) {
+        Toast.makeText(ctx, tr(lang,"Aucune application disponible ou fichier absent.","No available app or file missing.","لا يوجد تطبيق مناسب أو الملف غير موجود."), Toast.LENGTH_LONG).show()
+    }
+}
+
+@Composable
+private fun SettingsPage(vm: Downloader) {
+    val lang = vm.language
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(tr(lang,"Réglages","Settings","الإعدادات"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                Text(tr(lang,"Langue","Language","اللغة"), fontWeight = FontWeight.Bold)
+                listOf("fr" to "Français", "en" to "English", "ar" to "العربية").forEach { (code, title) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = vm.language == code, onClick = { vm.setLang(code) })
+                        Text(title)
+                    }
+                }
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                Text(tr(lang,"Apparence","Appearance","المظهر"), fontWeight = FontWeight.Bold)
+                listOf("system" to tr(lang,"Système","System","النظام"), "light" to tr(lang,"Clair","Light","فاتح"), "dark" to tr(lang,"Sombre","Dark","داكن")).forEach { (code,title) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = vm.appearance == code, onClick = { vm.setTheme(code) })
+                        Text(title)
+                    }
+                }
+            }
+        }
+        HorizontalDivider()
+        Text("Video Downloader Pro · 0.1.0", fontWeight = FontWeight.Medium)
+        Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Aucun compte social n'est nécessaire dans l'application.",
+            "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. No social account is required in the app.",
+            "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. لا يلزم حساب تواصل اجتماعي داخل التطبيق."),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun BrowserPage(vm: Downloader, select: (String) -> Unit) {
+    val lang = vm.language
+    var address by rememberSaveable { mutableStateOf("") }
+    var current by rememberSaveable { mutableStateOf("") }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text(tr(lang,"Navigateur","Browser","المتصفح"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { webView?.takeIf { it.canGoBack() }?.goBack() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr(lang,"Retour","Back","رجوع")) }
+                OutlinedTextField(value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f), singleLine = true,
+                    placeholder = { Text("https://…") }, shape = RoundedCornerShape(12.dp))
+                IconButton(onClick = { if (address.startsWith("https://")) { current = address; webView?.loadUrl(address) } }) { Icon(Icons.Outlined.ArrowForward, tr(lang,"Ouvrir","Go","افتح")) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf("Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/", "Facebook" to "https://www.facebook.com/", "X" to "https://x.com/").forEach { (name,url) ->
+                    OutlinedButton(onClick = { address = url; current = url; webView?.loadUrl(url) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 1.dp)) { Text(name, maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize) }
+                }
+            }
+            Button(onClick = { select(current) }, enabled = Links.extract(current).isNotEmpty() && vm.busy.isEmpty(), modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Link, null); Spacer(Modifier.width(8.dp)); Text(tr(lang,"Utiliser ce lien","Use this link","استعمال الرابط"))
+            }
+        }
+        if (current.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(tr(lang,"Choisissez une plateforme ou collez un lien HTTPS.","Choose a platform or paste an HTTPS link.","اختر منصة أو ألصق رابط HTTPS."),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(22.dp))
+        }
+        else AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = request.url.scheme != "https"
+                    override fun onPageFinished(view: WebView, url: String) { if (url.startsWith("https://")) { current = url; address = url } }
+                }
+                webView = this
+                loadUrl(current)
+            }
+        }, onRelease = { view -> view.stopLoading(); view.destroy(); webView = null })
+    }
+}
