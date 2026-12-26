@@ -14,6 +14,7 @@ This first version uses Android's debug signing key. Separate CI runners may gen
 
 - Paste or share authorized public YouTube (including Shorts and fixed playlists), Instagram, TikTok, Facebook and X links, or direct HTTPS media URLs.
 - YouTube playlist links queue each distinct available video separately; a video URL containing a playlist can be switched to full-list mode. Private or unavailable videos are skipped or reported. Dynamic YouTube Mixes are not supported.
+- YouTube displays a monotonic estimated progress across separate video/audio streams, with transfer speed, per-stage ETA, processing and saving status. Playlist items are still processed independently.
 - Smaller ABI-specific APK builds preserve the native FFmpeg features without bundling both CPU architectures in one file.
 - Preview available metadata and select video quality; queue multiple links.
 - Save videos and authorized audio extracts to Android Downloads.

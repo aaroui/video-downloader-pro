@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,8 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf("")
         private set
     var progress by mutableStateOf(0f)
+        private set
+    var youtubeProgress by mutableStateOf<TransferSnapshot?>(null)
         private set
     var index by mutableStateOf(0)
         private set
@@ -230,6 +233,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         notice = ""
         detail = ""
         progress = 0f
+        youtubeProgress = null
         total = links.size
         index = 1
         resolvingPlaylists = links.any { Links.playlistUrl(it, includePlaylists) != null }
@@ -264,13 +268,23 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                     val workDir = File(context.cacheDir, "job-$jobId")
                     try {
                         if (!workDir.mkdirs()) throw IllegalStateException("Unable to create temporary folder")
-                        onMain { index = position + 1; progress = 0f }
+                        val tracker = if (Links.platform(url) == "YouTube") TransferProgress(selected == Quality.AUDIO, SystemClock.elapsedRealtime()) else null
+                        val initialState = tracker?.snapshot
+                        onMain { index = position + 1; progress = 0f; youtubeProgress = initialState }
                         val req = request(url)
                             .addOption("--newline")
                             .addOption("--no-mtime")
                             .addOption("--no-overwrites")
                             .addOption("--windows-filenames")
                             .addOption("-o", File(workDir, "%(title).120B.%(ext)s").absolutePath)
+                        if (tracker != null) {
+                            req.addOption("--progress")
+                                .addOption("--progress-delta", "0.5")
+                                .addOption("--progress-template", TransferProgress.DOWNLOAD_TEMPLATE)
+                                .addOption("--progress-template", TransferProgress.POSTPROCESS_TEMPLATE)
+                                .addOption("--concurrent-fragments", 3)
+                                .addOption("--fragment-retries", 3)
+                        }
                         if (selected == Quality.AUDIO) {
                             req.addOption("-x").addOption("--audio-format", "mp3").addOption("--audio-quality", "0")
                         } else {
@@ -280,20 +294,34 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                         }
                         processId = jobId
                         if (cancelled.get()) break
-                        YoutubeDL.execute(req, jobId, redirectErrorStream = false) { percentage, _, _ ->
-                            if (percentage.isFinite() && percentage >= 0f)
+                        YoutubeDL.execute(req, jobId, redirectErrorStream = false) { percentage, _, line ->
+                            if (tracker != null) {
+                                tracker.accept(line, SystemClock.elapsedRealtime())?.let { state ->
+                                    onMain { youtubeProgress = state; progress = state.overall }
+                                }
+                            } else if (percentage.isFinite() && percentage >= 0f) {
                                 onMain { progress = (percentage / 100f).coerceIn(0f, 1f) }
+                            }
                         }
                         if (cancelled.get()) break
                         val media = workDir.listFiles().orEmpty().filter { it.isFile && it.length() > 0 && mimeFor(it.extension) != null }
                         if (media.isEmpty()) throw IllegalStateException("No completed media file")
                         val result = media.maxByOrNull { it.length() } ?: error("No media")
-                        val saved = save(result, mimeFor(result.extension)!!)
+                        tracker?.saving(0, result.length(), SystemClock.elapsedRealtime())?.let { state ->
+                            onMain { youtubeProgress = state; progress = state.overall }
+                        }
+                        val saved = save(result, mimeFor(result.extension)!!) { written, length ->
+                            tracker?.saving(written, length, SystemClock.elapsedRealtime())?.let { state ->
+                                onMain { youtubeProgress = state; progress = state.overall }
+                            }
+                        }
+                        val completedState = tracker?.complete(SystemClock.elapsedRealtime())
                         successes++
                         onMain {
                             history = listOf(saved) + history
                             persistHistory()
                             progress = 1f
+                            youtubeProgress = completedState
                         }
                     } catch (e: Exception) {
                         if (!cancelled.get()) errors.add("${position + 1}: ${errorMessage(e)}")
@@ -315,7 +343,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                         else -> "error"
                     }
                     detail = errors.joinToString("\n").take(4000)
-                    if (successes > 0) progress = 1f
+                    if (successes > 0 && successes == expanded.size && errors.isEmpty()) progress = 1f
                 }
             }
         }
@@ -330,7 +358,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         }.start()
     }
 
-    private fun save(file: File, mime: String): Downloaded {
+    private fun save(file: File, mime: String, onProgress: (Long, Long) -> Unit): Downloaded {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, file.name)
             put(MediaStore.Downloads.MIME_TYPE, mime)
@@ -341,8 +369,28 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("Android could not create the download")
         try {
-            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                ?: throw IllegalStateException("Android could not write the download")
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(128 * 1024)
+                    val length = file.length()
+                    var written = 0L
+                    var lastEvent = 0L
+                    while (true) {
+                        if (cancelled.get()) throw InterruptedException("Cancelled")
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        out.write(buffer, 0, count)
+                        written += count
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastEvent >= 250L || written == length) {
+                            onProgress(written, length)
+                            lastEvent = now
+                        }
+                    }
+                    out.flush()
+                }
+            } ?: throw IllegalStateException("Android could not write the download")
+            if (cancelled.get()) throw InterruptedException("Cancelled")
             resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             return Downloaded(uri.toString(), file.name, mime, file.length(), System.currentTimeMillis())
         } catch (e: Exception) {

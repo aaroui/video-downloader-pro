@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -227,6 +229,8 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                         if(vm.resolvingPlaylists) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Text(tr(lang,"Lecture de la playlist…","Reading playlist…","جاري قراءة القائمة…"))
+                        } else if (vm.youtubeProgress != null) {
+                            YouTubeTransferProgress(vm.youtubeProgress!!, vm.index, vm.total, lang)
                         } else {
                             LinearProgressIndicator(progress = { vm.progress }, modifier = Modifier.fillMaxWidth().clip(CircleShape))
                             Text(tr(lang,"Téléchargement ${vm.index}/${vm.total} · ${(vm.progress*100).toInt()}%",
@@ -264,6 +268,59 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
             "الروابط الخاصة أو المحمية غير مدعومة. بعض الروابط العامة قد تكون غير متاحة أيضاً."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun YouTubeTransferProgress(state: TransferSnapshot, index: Int, total: Int, lang: String) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    val downloading = state.stage in listOf(TransferStage.VIDEO, TransferStage.AUDIO, TransferStage.MEDIA)
+    val waiting = downloading && now - state.lastActivityMs > 15000
+    val stageName = when (state.stage) {
+        TransferStage.PREPARING -> tr(lang,"Préparation du lien…","Preparing link…","جاري تجهيز الرابط…")
+        TransferStage.VIDEO -> tr(lang,"Téléchargement vidéo","Downloading video","تحميل الفيديو")
+        TransferStage.AUDIO -> tr(lang,"Téléchargement audio","Downloading audio","تحميل الصوت")
+        TransferStage.MEDIA -> tr(lang,"Téléchargement du fichier","Downloading media","تحميل الملف")
+        TransferStage.RETRYING -> tr(lang,"Reconnexion au serveur…","Reconnecting to server…","جاري إعادة الاتصال…")
+        TransferStage.MERGING -> tr(lang,"Fusion de la vidéo et du son…","Merging video and audio…","جاري دمج الفيديو والصوت…")
+        TransferStage.CONVERTING -> tr(lang,"Conversion audio…","Converting audio…","جاري تحويل الصوت…")
+        TransferStage.PROCESSING -> tr(lang,"Traitement du fichier…","Processing file…","جاري معالجة الملف…")
+        TransferStage.SAVING -> tr(lang,"Enregistrement dans le téléphone…","Saving to phone…","جاري الحفظ في الهاتف…")
+        TransferStage.COMPLETE -> tr(lang,"Terminé","Complete","اكتمل")
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(tr(lang,"Fichier $index/$total","File $index/$total","الملف $index/$total"), style = MaterialTheme.typography.labelLarge)
+        if (state.known) Text(if (state.stage == TransferStage.COMPLETE) "100%" else "~${(state.overall * 100).toInt()}%",
+            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+    }
+    if (state.known) {
+        LinearProgressIndicator(progress = { state.overall }, modifier = Modifier.fillMaxWidth().clip(CircleShape))
+    } else {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(CircleShape))
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stageName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (downloading && state.parts > 1) Text("${state.part}/${state.parts}", style = MaterialTheme.typography.labelMedium)
+    }
+    if (waiting) {
+        Text(tr(lang,"En attente de nouvelles données. Le téléchargement reste actif.",
+            "Waiting for more data. The download is still active.",
+            "في انتظار وصول بيانات جديدة. التحميل ما زال جارياً."),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    } else if (downloading) {
+        val speed = state.speedBytes?.let {
+            if (it >= 1024 * 1024) String.format(Locale.US,"%.1f MB/s", it / (1024 * 1024))
+            else String.format(Locale.US,"%.0f KB/s", it / 1024)
+        }
+        val eta = state.etaSeconds?.let { tr(lang,"Étape :","Stage:","المرحلة:") + " " + String.format(Locale.US,"%d:%02d", it / 60, it % 60) }
+        val summary = listOfNotNull(speed, eta).joinToString(" · ")
+        if (summary.isNotEmpty()) Text(summary, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -442,7 +499,7 @@ private fun SettingsPage(vm: Downloader) {
             }
         }
         HorizontalDivider()
-        Text("Video Downloader Pro · 0.2.0", fontWeight = FontWeight.Medium)
+        Text("Video Downloader Pro · 0.2.1", fontWeight = FontWeight.Medium)
         Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Aucun compte social n'est nécessaire dans l'application.",
             "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. No social account is required in the app.",
             "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. لا يلزم حساب تواصل اجتماعي داخل التطبيق."),
