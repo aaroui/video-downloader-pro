@@ -8,6 +8,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.WebStorage
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -99,6 +102,7 @@ fun DownloaderApp(vm: Downloader) {
     val lang = vm.language
     val dark = when (vm.appearance) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
     var page by rememberSaveable { mutableIntStateOf(0) }
+    var browserUrl by rememberSaveable { mutableStateOf("") }
     var lastInput by remember { mutableStateOf(vm.input) }
     LaunchedEffect(vm.input) {
         if (lastInput != vm.input && page != 0 && vm.busy.isEmpty()) page = 0
@@ -136,9 +140,10 @@ fun DownloaderApp(vm: Downloader) {
                 Box(Modifier.fillMaxSize().padding(padding)) {
                     when (page) {
                         0 -> Home(vm, onBrowse = { page = 1 })
-                        1 -> BrowserPage(vm) { url -> vm.updateInput(url); page = 0 }
+                        1 -> BrowserPage(vm, browserUrl, onLocation = { browserUrl = it },
+                            select = { url -> vm.updateInput(url); page = 0 }, onDownloadStarted = { page = 0 })
                         2 -> HistoryPage(vm)
-                        3 -> SettingsPage(vm)
+                        3 -> SettingsPage(vm, onAccount = { url -> browserUrl = url; page = 1 })
                     }
                 }
             }
@@ -152,6 +157,8 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
     val context = LocalContext.current
     val links = remember(vm.input) { Links.extract(vm.input) }
     val enabled = vm.busy.isEmpty()
+    val hasYouTube = links.any { Links.platform(it) == "YouTube" }
+    val qualityChoices = Quality.entries.filter { it != Quality.FAST || hasYouTube }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(listOf(Color(0xFF1445B9), Color(0xFF3479FE)))).padding(22.dp)) {
@@ -203,11 +210,15 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                 vm.preview?.let { p -> PreviewCard(p, lang) }
                 Text(tr(lang,"Format et qualité","Format and quality","الصيغة والجودة"), fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    Quality.entries.take(3).forEach { quality -> QualityChip(vm, quality, lang, Modifier.weight(1f)) }
+                    qualityChoices.take(3).forEach { quality -> QualityChip(vm, quality, lang, Modifier.weight(1f)) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Quality.entries.drop(3).forEach { quality -> QualityChip(vm, quality, lang, Modifier.weight(1f)) }
+                    qualityChoices.drop(3).forEach { quality -> QualityChip(vm, quality, lang, Modifier.weight(1f)) }
                 }
+                if (hasYouTube) Text(tr(lang,"Rapide : privilégie un fichier vidéo + audio unique, jusqu’à 720p, si disponible.",
+                    "Fast: prefers one combined video/audio file up to 720p when available.",
+                    "سريع: يفضّل ملفاً واحداً للصوت والصورة بجودة تصل إلى 720p إن توفر."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = vm.approved, onCheckedChange = { vm.approved = it }, enabled = enabled)
                     Text(tr(lang,"Je possède ce contenu ou j'ai l'autorisation de le télécharger.",
@@ -329,6 +340,7 @@ private fun QualityChip(vm: Downloader, quality: Quality, lang: String, modifier
     val label = when (quality) {
         Quality.BEST -> tr(lang,"Max","Best","الأفضل")
         Quality.AUDIO -> "MP3"
+        Quality.FAST -> tr(lang,"Rapide","Fast","سريع")
         else -> "${quality.code}p"
     }
     FilterChip(selected = vm.quality == quality, onClick = { vm.quality = quality },
@@ -445,8 +457,26 @@ private fun sendIntent(ctx: Context, intent: Intent, lang: String) {
 }
 
 @Composable
-private fun SettingsPage(vm: Downloader) {
+private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
     val lang = vm.language
+    val context = LocalContext.current
+    var clearSessions by remember { mutableStateOf(false) }
+    if (clearSessions) AlertDialog(
+        onDismissRequest = { clearSessions = false },
+        title = { Text(tr(lang,"Effacer les sessions web ?","Clear web sessions?","مسح جلسات المتصفح؟")) },
+        text = { Text(tr(lang,"Vous serez déconnecté des sites du navigateur. Vos fichiers et votre historique de téléchargement seront conservés.",
+            "You will be signed out of sites in the in-app browser. Downloaded files and download history are kept.",
+            "سيتم تسجيل الخروج من مواقع المتصفح داخل التطبيق، مع الاحتفاظ بالملفات وسجل التنزيل.")) },
+        confirmButton = { TextButton(onClick = {
+            clearSessions = false
+            CookieManager.getInstance().removeAllCookies {
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+                Toast.makeText(context, tr(lang,"Sessions effacées","Sessions cleared","تم مسح الجلسات"), Toast.LENGTH_SHORT).show()
+            }
+        }) { Text(tr(lang,"Effacer","Clear","مسح")) } },
+        dismissButton = { TextButton(onClick = { clearSessions = false }) { Text(tr(lang,"Annuler","Cancel","إلغاء")) } }
+    )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(tr(lang,"Réglages","Settings","الإعدادات"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
@@ -468,6 +498,28 @@ private fun SettingsPage(vm: Downloader) {
                         RadioButton(selected = vm.appearance == code, onClick = { vm.setTheme(code) })
                         Text(title)
                     }
+                }
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(tr(lang,"Comptes","Accounts","الحسابات"), fontWeight = FontWeight.Bold)
+                Text(tr(lang,"Connectez-vous sur les sites officiels. La session reste dans le navigateur de l’application.",
+                    "Sign in on the official sites. The session stays in the in-app browser.",
+                    "سجّل الدخول في المواقع الرسمية. تبقى الجلسة في متصفح التطبيق."),
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { onAccount(OfficialMedia.INSTAGRAM_LOGIN) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
+                    Icon(Icons.Outlined.AccountCircle, null); Spacer(Modifier.width(8.dp)); Text("Instagram")
+                }
+                OutlinedButton(onClick = { onAccount(OfficialMedia.FACEBOOK_LOGIN) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
+                    Icon(Icons.Outlined.AccountCircle, null); Spacer(Modifier.width(8.dp)); Text("Facebook")
+                }
+                Text(tr(lang,"La connexion permet la navigation autorisée. Seuls les téléchargements proposés par le site peuvent utiliser cette session. Gérez vos comptes sur le site officiel.",
+                    "Login enables authorized browsing. Only downloads offered by the site can use this session. Manage accounts on the official website.",
+                    "الدخول يتيح التصفح المصرّح به. تستخدم الجلسة فقط للتنزيلات التي يوفرها الموقع. أدِر حسابك عبر الموقع الرسمي."),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { clearSessions = true }, enabled = vm.busy.isEmpty()) {
+                    Text(tr(lang,"Effacer les sessions web","Clear web sessions","مسح جلسات المتصفح"))
                 }
             }
         }
@@ -499,21 +551,39 @@ private fun SettingsPage(vm: Downloader) {
             }
         }
         HorizontalDivider()
-        Text("Video Downloader Pro · 0.2.1", fontWeight = FontWeight.Medium)
-        Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Aucun compte social n'est nécessaire dans l'application.",
-            "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. No social account is required in the app.",
-            "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. لا يلزم حساب تواصل اجتماعي داخل التطبيق."),
+        Text("Video Downloader Pro · 0.3.0", fontWeight = FontWeight.Medium)
+        Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Les comptes sont facultatifs.",
+            "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. Accounts are optional.",
+            "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. الحسابات اختيارية."),
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun BrowserPage(vm: Downloader, select: (String) -> Unit) {
+private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -> Unit,
+                        select: (String) -> Unit, onDownloadStarted: () -> Unit) {
     val lang = vm.language
-    var address by rememberSaveable { mutableStateOf("") }
-    var current by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    var address by remember { mutableStateOf(startUrl) }
+    var current by remember { mutableStateOf(startUrl) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var pending by remember { mutableStateOf<OfficialDownload?>(null) }
+    pending?.let { download ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(tr(lang,"Enregistrer cette vidéo ?","Save this video?","حفظ هذا الفيديو؟")) },
+            text = { Text(tr(lang,"Confirmez que vous avez l’autorisation d’enregistrer le fichier proposé par le site.",
+                "Confirm that you have permission to save the file offered by the site.",
+                "أكّد أن لديك إذناً بحفظ الملف الذي يتيحه الموقع.")) },
+            confirmButton = { TextButton(onClick = {
+                pending = null
+                vm.downloadOfficialVideo(download.url, download.disposition, download.mime, download.userAgent)
+                onDownloadStarted()
+            }, enabled = vm.busy.isEmpty()) { Text(tr(lang,"Enregistrer","Save","حفظ")) } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text(tr(lang,"Annuler","Cancel","إلغاء")) } }
+        )
+    }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text(tr(lang,"Navigateur","Browser","المتصفح"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -521,20 +591,27 @@ private fun BrowserPage(vm: Downloader, select: (String) -> Unit) {
                 IconButton(onClick = { webView?.takeIf { it.canGoBack() }?.goBack() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr(lang,"Retour","Back","رجوع")) }
                 OutlinedTextField(value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f), singleLine = true,
                     placeholder = { Text("https://…") }, shape = RoundedCornerShape(12.dp))
-                IconButton(onClick = { if (address.startsWith("https://")) { current = address; webView?.loadUrl(address) } }) { Icon(Icons.Outlined.ArrowForward, tr(lang,"Ouvrir","Go","افتح")) }
+                IconButton(onClick = { if (address.startsWith("https://")) { current = address; onLocation(address); webView?.loadUrl(address) } }) { Icon(Icons.Outlined.ArrowForward, tr(lang,"Ouvrir","Go","افتح")) }
             }
             listOf("YouTube" to "https://www.youtube.com/", "Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/",
                 "Facebook" to "https://www.facebook.com/", "X" to "https://x.com/").chunked(3).forEach { platforms ->
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
                     platforms.forEach { (name,url) ->
-                        OutlinedButton(onClick = { address = url; current = url; webView?.loadUrl(url) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 1.dp)) { Text(name, maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize) }
+                        OutlinedButton(onClick = { address = url; current = url; onLocation(url); webView?.loadUrl(url) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 1.dp)) { Text(name, maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize) }
                     }
                 }
             }
-            Button(onClick = { select(current) }, enabled = Links.extract(current).isNotEmpty() && vm.busy.isEmpty(), modifier = Modifier.fillMaxWidth()) {
+            val selectedUrl = if (OfficialMedia.isOfficialSite(current)) OfficialMedia.publicPostUrl(current)
+                else current.takeIf { Links.extract(it).isNotEmpty() }
+            Button(onClick = { selectedUrl?.let(select) }, enabled = selectedUrl != null && vm.busy.isEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.Link, null); Spacer(Modifier.width(8.dp)); Text(tr(lang,"Utiliser ce lien","Use this link","استعمال الرابط"))
             }
         }
+        if (OfficialMedia.isOfficialSite(current)) Text(tr(lang,
+            "Utilisez le bouton de téléchargement officiel s’il est proposé. « Utiliser ce lien » emploie le moteur public.",
+            "Use the official download option if offered. “Use this link” uses the public download engine.",
+            "استعمل خيار التنزيل الرسمي إن كان متاحاً. استعمال الرابط يشغّل محرك التنزيل العام."),
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
         if (current.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(tr(lang,"Choisissez une plateforme ou collez un lien HTTPS.","Choose a platform or paste an HTTPS link.","اختر منصة أو ألصق رابط HTTPS."),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(22.dp))
@@ -543,16 +620,31 @@ private fun BrowserPage(vm: Downloader, select: (String) -> Unit) {
             WebView(context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.saveFormData = false
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                setDownloadListener { url, userAgent, disposition, mime, _ ->
+                    if (vm.busy.isEmpty() && OfficialMedia.isOfficialSite(this.url.orEmpty()) &&
+                        OfficialMedia.isTrustedDownload(url) &&
+                        OfficialMedia.isVideoResponse(mime, URLUtil.guessFileName(url, disposition, mime))) {
+                        pending = OfficialDownload(url, disposition, mime, userAgent)
+                    } else {
+                        Toast.makeText(context, tr(lang,"Ce téléchargement n’est pas pris en charge.",
+                            "This download is not supported.","هذا التنزيل غير مدعوم."), Toast.LENGTH_SHORT).show()
+                    }
+                }
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = request.url.scheme != "https"
-                    override fun onPageFinished(view: WebView, url: String) { if (url.startsWith("https://")) { current = url; address = url } }
+                    override fun onPageFinished(view: WebView, url: String) { if (url.startsWith("https://")) { current = url; address = url; onLocation(url) } }
                 }
                 webView = this
                 loadUrl(current)
             }
-        }, onRelease = { view -> view.stopLoading(); view.destroy(); webView = null })
+        }, onRelease = { view -> CookieManager.getInstance().flush(); view.stopLoading(); view.destroy(); webView = null })
     }
 }
+
+private data class OfficialDownload(val url: String, val disposition: String?, val mime: String?, val userAgent: String?)

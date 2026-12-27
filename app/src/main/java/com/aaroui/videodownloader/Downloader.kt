@@ -9,6 +9,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.webkit.CookieManager
+import android.webkit.URLUtil
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,13 +21,15 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class Preview(val title: String, val uploader: String, val thumbnail: String?, val duration: Int, val platform: String, val playlistCount: Int? = null, val unavailable: Int = 0)
 data class Downloaded(val uri: String, val name: String, val mime: String, val bytes: Long, val timestamp: Long)
-enum class Quality(val code: Int) { BEST(0), HD(1080), SD(720), LOW(480), AUDIO(-1) }
+enum class Quality(val code: Int) { BEST(0), HD(1080), SD(720), LOW(480), AUDIO(-1), FAST(720) }
 
 class Downloader(app: Application) : AndroidViewModel(app) {
     private val context = app.applicationContext
@@ -34,6 +38,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     private val main = Handler(Looper.getMainLooper())
     private val cancelled = AtomicBoolean(false)
     @Volatile private var processId: String? = null
+    @Volatile private var officialConnection: HttpURLConnection? = null
     private var initialized = false
 
     var input by mutableStateOf("")
@@ -76,6 +81,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
 
     fun updateInput(value: String) {
         input = value.take(24000)
+        if (quality == Quality.FAST && Links.extract(input).none { Links.platform(it) == "YouTube" }) quality = Quality.SD
         preview = null
         notice = ""
         detail = ""
@@ -282,15 +288,16 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                                 .addOption("--progress-delta", "0.5")
                                 .addOption("--progress-template", TransferProgress.DOWNLOAD_TEMPLATE)
                                 .addOption("--progress-template", TransferProgress.POSTPROCESS_TEMPLATE)
-                                .addOption("--concurrent-fragments", 3)
+                                .addOption("--concurrent-fragments", DownloadProfile.YOUTUBE_FRAGMENTS)
+                                .addOption("--buffer-size", "256K")
                                 .addOption("--fragment-retries", 3)
                         }
                         if (selected == Quality.AUDIO) {
+                            if (tracker != null) req.addOption("-f", "ba/b")
                             req.addOption("-x").addOption("--audio-format", "mp3").addOption("--audio-quality", "0")
                         } else {
-                            val cap = if (selected.code > 0) "[height<=${selected.code}]" else ""
-                            val format = "bv*${cap}[ext=mp4]+ba[ext=m4a]/b${cap}[ext=mp4]/bv*${cap}+ba/b${cap}"
-                            req.addOption("-f", format).addOption("--merge-output-format", "mp4/mkv")
+                            req.addOption("-f", DownloadProfile.videoFormat(selected, tracker != null))
+                                .addOption("--merge-output-format", "mp4/mkv")
                         }
                         processId = jobId
                         if (cancelled.get()) break
@@ -349,12 +356,140 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Called only after a user confirms an explicit official WebView download event.
+     * Cookies are read for each verified HTTPS destination, never exported or logged.
+     */
+    fun downloadOfficialVideo(url: String, disposition: String?, mimeHint: String?, userAgent: String?) {
+        if (busy.isNotEmpty() || !OfficialMedia.isTrustedDownload(url)) return
+        cancelled.set(false)
+        busy = "download"
+        notice = ""
+        detail = ""
+        progress = 0f
+        total = 1
+        index = 1
+        resolvingPlaylists = false
+        youtubeProgress = TransferSnapshot(lastActivityMs = SystemClock.elapsedRealtime())
+        worker.execute {
+            val dir = File(context.cacheDir, "official-${UUID.randomUUID()}")
+            try {
+                if (!dir.mkdirs()) throw IllegalStateException("Unable to create temporary folder")
+                val result = fetchOfficialVideo(url, disposition, mimeHint, userAgent, dir)
+                if (cancelled.get()) throw InterruptedException("Cancelled")
+                val tracker = TransferProgress(false, SystemClock.elapsedRealtime())
+                val savingState = tracker.saving(0, result.first.length(), SystemClock.elapsedRealtime())
+                onMain { youtubeProgress = savingState; progress = savingState.overall }
+                val saved = save(result.first, result.second) { written, length ->
+                    val state = tracker.saving(written, length, SystemClock.elapsedRealtime())
+                    onMain { youtubeProgress = state; progress = state.overall }
+                }
+                val done = tracker.complete(SystemClock.elapsedRealtime())
+                onMain {
+                    history = listOf(saved) + history
+                    persistHistory()
+                    progress = 1f
+                    youtubeProgress = done
+                    notice = "complete"
+                }
+            } catch (e: Exception) {
+                onMain {
+                    notice = if (cancelled.get()) "cancelled" else "error"
+                    detail = if (cancelled.get()) "" else "The official video download could not be completed. Open the site and try again."
+                }
+            } finally {
+                officialConnection?.disconnect()
+                officialConnection = null
+                dir.deleteRecursively()
+                onMain { busy = "" }
+            }
+        }
+    }
+
+    private fun fetchOfficialVideo(initial: String, dispositionHint: String?, mimeHint: String?,
+                                   userAgent: String?, dir: File): Pair<File, String> {
+        var target = initial
+        repeat(6) {
+            if (cancelled.get()) throw InterruptedException("Cancelled")
+            if (!OfficialMedia.isTrustedDownload(target))
+                throw IllegalStateException("The official download redirected to an unsupported host")
+            val connection = URL(target).openConnection() as HttpURLConnection
+            officialConnection = connection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 20000
+                connection.readTimeout = 25000
+                connection.requestMethod = "GET"
+                connection.setRequestProperty("Accept", "video/*,application/octet-stream")
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                if (!userAgent.isNullOrBlank()) connection.setRequestProperty("User-Agent", userAgent)
+                // CookieManager scopes cookies to this exact URL; do not reuse the
+                // header across redirects and never pass it to the public engine.
+                CookieManager.getInstance().getCookie(target)?.takeIf { it.isNotBlank() }?.let { cookie ->
+                    connection.setRequestProperty("Cookie", cookie)
+                }
+                val status = connection.responseCode
+                if (status in listOf(301, 302, 303, 307, 308)) {
+                    val location = connection.getHeaderField("Location")
+                        ?: throw IllegalStateException("Missing redirect location")
+                    target = URL(URL(target), location).toString()
+                    return@repeat
+                }
+                if (status != 200) throw IllegalStateException("Official download unavailable (HTTP $status)")
+                val mime = connection.contentType?.substringBefore(';')?.trim()
+                val name = OfficialMedia.cleanName(URLUtil.guessFileName(target,
+                    connection.getHeaderField("Content-Disposition") ?: dispositionHint, mime ?: mimeHint))
+                if (!OfficialMedia.isVideoResponse(mime, name))
+                    throw IllegalStateException("The website did not provide a downloadable video file")
+                val resolvedMime = mime?.takeIf { it.startsWith("video/", true) }
+                    ?: mimeFor(name.substringAfterLast('.', ""))?.takeIf { it.startsWith("video/") }
+                    ?: "video/mp4"
+                val file = File(dir, name)
+                val length = connection.contentLengthLong
+                var read = 0L
+                var last = 0L
+                val started = SystemClock.elapsedRealtime()
+                connection.inputStream.use { input ->
+                    file.outputStream().use { out ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            if (cancelled.get()) throw InterruptedException("Cancelled")
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                            read += count
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - last >= 500L) {
+                                val fraction = if (length > 0) ((read.toDouble() / length) * .94).toFloat().coerceIn(0f, .94f) else 0f
+                                val rate = read * 1000.0 / (now - started).coerceAtLeast(1)
+                                val state = TransferSnapshot(overall = fraction, known = length > 0,
+                                    stage = TransferStage.MEDIA, part = 1, parts = 1,
+                                    speedBytes = rate.takeIf { it > 0 }, lastActivityMs = now)
+                                onMain { youtubeProgress = state; progress = state.overall }
+                                last = now
+                            }
+                        }
+                    }
+                }
+                if (read <= 0 || (length > 0 && read != length))
+                    throw IllegalStateException("Incomplete official video download")
+                return file to resolvedMime
+            } finally {
+                connection.disconnect()
+                officialConnection = null
+            }
+        }
+        throw IllegalStateException("Too many download redirects")
+    }
+
     fun cancel() {
         if (busy != "download") return
         cancelled.set(true)
-        val id = processId ?: return
+        val id = processId
+        val connection = officialConnection
         Thread {
-            try { YoutubeDL.destroyProcessById(id) } catch (_: Exception) {}
+            try { connection?.disconnect() } catch (_: Exception) {}
+            if (id != null) try { YoutubeDL.destroyProcessById(id) } catch (_: Exception) {}
         }.start()
     }
 
@@ -445,6 +580,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         cancelled.set(true)
+        officialConnection?.let { connection -> Thread { try { connection.disconnect() } catch (_: Exception) {} }.start() }
         processId?.let { id -> Thread { try { YoutubeDL.destroyProcessById(id) } catch (_: Exception) {} }.start() }
         worker.shutdown()
         super.onCleared()
