@@ -1,6 +1,6 @@
 # Video Downloader Pro
 
-An original Android application for saving videos you own or have permission to download. French is the default language; English and Arabic are also available. No hosted backend is required. Optional social accounts are managed on official websites in the browser.
+An original Android application for saving videos you own or have permission to download. French is the default language; English and Arabic are also available. No hosted backend is required. Optional social accounts are managed on official sites in the phone browser.
 
 ## Build
 
@@ -21,7 +21,7 @@ This first version uses Android's debug signing key. Separate CI runners may gen
 - History with open, share, and remove actions; light/dark/system appearance.
 - Automatic daily yt-dlp update checks and a manual update button in Settings.
 - Improved errors with copyable diagnostics.
-- Optional Instagram and Facebook official-site login in the in-app browser, with local sessions and a session-clearing control. Login may be blocked by the sites, and viewing content does not guarantee a download. Only direct video downloads explicitly offered by those sites may use that session, with explicit user consent. No session credentials are exported or passed to the public download engine.
+- Optional Instagram and Facebook sign-in opens official sites in a full-screen browser custom tab (or the browser app). Browser sessions stay separate from the download engine. The optional full-screen in-app browser has retry, load-error recovery, and an external browser fallback. When the site permits embedded sign-in, only explicit official download events may use the local in-app session with user consent; it can be cleared from settings. Viewing content does not guarantee a download.
 - YouTube: up to six concurrent fragments when applicable, combined-stream preference for explicitly chosen resolution, and a Fast preset up to 720p when available. Actual speeds depend on source, connection and quality.
 
 The download engine is based on [yt-dlp](https://github.com/yt-dlp/yt-dlp) through [youtubedl-android](https://github.com/yausername/youtubedl-android) and FFmpeg. Platform support varies and can break when websites change. The app does not bypass DRM or access restrictions. Use it only for material you are entitled to save, in accordance with the applicable terms and law. Third-party packages retain their original licenses.

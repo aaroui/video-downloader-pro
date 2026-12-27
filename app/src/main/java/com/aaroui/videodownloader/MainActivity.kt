@@ -12,10 +12,17 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebStorage
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
+import android.webkit.WebChromeClient
+import android.webkit.RenderProcessGoneDetail
+import android.graphics.Bitmap
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -102,7 +109,9 @@ fun DownloaderApp(vm: Downloader) {
     val lang = vm.language
     val dark = when (vm.appearance) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
     var page by rememberSaveable { mutableIntStateOf(0) }
-    var browserUrl by rememberSaveable { mutableStateOf("") }
+    // Keep only the current session in memory; do not persist authentication URLs.
+    var browserUrl by remember { mutableStateOf("") }
+    var browserReturnPage by rememberSaveable { mutableIntStateOf(0) }
     var lastInput by remember { mutableStateOf(vm.input) }
     LaunchedEffect(vm.input) {
         if (lastInput != vm.input && page != 0 && vm.busy.isEmpty()) page = 0
@@ -113,7 +122,7 @@ fun DownloaderApp(vm: Downloader) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
-                    TopAppBar(
+                    if (page != 1) TopAppBar(
                         title = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Box(Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(Blue), contentAlignment = Alignment.Center) {
@@ -126,12 +135,15 @@ fun DownloaderApp(vm: Downloader) {
                     )
                 },
                 bottomBar = {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                    if (page != 1) NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                         val labels = listOf(tr(lang,"Accueil","Home","الرئيسية"), tr(lang,"Navigateur","Browser","المتصفح"),
                             tr(lang,"Historique","History","السجل"), tr(lang,"Réglages","Settings","الإعدادات"))
                         val icons = listOf(Icons.Outlined.Home, Icons.Outlined.Language, Icons.Outlined.Folder, Icons.Outlined.Settings)
                         labels.forEachIndexed { i, label ->
-                            NavigationBarItem(selected = page == i, onClick = { page = i }, icon = { Icon(icons[i], null) },
+                            NavigationBarItem(selected = page == i, onClick = {
+                                if (i == 1) browserReturnPage = page
+                                page = i
+                            }, icon = { Icon(icons[i], null) },
                                 label = { Text(label, maxLines = 1) })
                         }
                     }
@@ -139,11 +151,14 @@ fun DownloaderApp(vm: Downloader) {
             ) { padding ->
                 Box(Modifier.fillMaxSize().padding(padding)) {
                     when (page) {
-                        0 -> Home(vm, onBrowse = { page = 1 })
+                        0 -> Home(vm, onBrowse = { browserReturnPage = 0; page = 1 })
                         1 -> BrowserPage(vm, browserUrl, onLocation = { browserUrl = it },
-                            select = { url -> vm.updateInput(url); page = 0 }, onDownloadStarted = { page = 0 })
+                            select = { url -> vm.updateInput(url); page = 0 }, onDownloadStarted = { page = 0 },
+                            onClose = { page = browserReturnPage })
                         2 -> HistoryPage(vm)
-                        3 -> SettingsPage(vm, onAccount = { url -> browserUrl = url; page = 1 })
+                        3 -> SettingsPage(vm, onAccount = { url ->
+                            browserUrl = url; browserReturnPage = 3; page = 1
+                        })
                     }
                 }
             }
@@ -504,22 +519,26 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(tr(lang,"Comptes","Accounts","الحسابات"), fontWeight = FontWeight.Bold)
-                Text(tr(lang,"Connectez-vous sur les sites officiels. La session reste dans le navigateur de l’application.",
-                    "Sign in on the official sites. The session stays in the in-app browser.",
-                    "سجّل الدخول في المواقع الرسمية. تبقى الجلسة في متصفح التطبيق."),
+                Text(tr(lang,"Connexion officielle en plein écran via votre navigateur. Le compte reste dans ce navigateur.",
+                    "Official full-screen sign-in using your browser. The account stays in that browser.",
+                    "تسجيل الدخول الرسمي بملء الشاشة عبر متصفح الهاتف. يبقى الحساب في ذلك المتصفح."),
                     style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { onAccount(OfficialMedia.INSTAGRAM_LOGIN) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
+                OutlinedButton(onClick = { openExternalBrowser(context, OfficialMedia.INSTAGRAM_LOGIN, lang) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
                     Icon(Icons.Outlined.AccountCircle, null); Spacer(Modifier.width(8.dp)); Text("Instagram")
                 }
-                OutlinedButton(onClick = { onAccount(OfficialMedia.FACEBOOK_LOGIN) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
+                OutlinedButton(onClick = { openExternalBrowser(context, OfficialMedia.FACEBOOK_LOGIN, lang) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
                     Icon(Icons.Outlined.AccountCircle, null); Spacer(Modifier.width(8.dp)); Text("Facebook")
                 }
-                Text(tr(lang,"La connexion permet la navigation autorisée. Seuls les téléchargements proposés par le site peuvent utiliser cette session. Gérez vos comptes sur le site officiel.",
-                    "Login enables authorized browsing. Only downloads offered by the site can use this session. Manage accounts on the official website.",
-                    "الدخول يتيح التصفح المصرّح به. تستخدم الجلسة فقط للتنزيلات التي يوفرها الموقع. أدِر حسابك عبر الموقع الرسمي."),
+                Text(tr(lang,"La session du navigateur externe n’est pas transmise au moteur de téléchargement. Utilisez le navigateur intégré uniquement si le site l’accepte.",
+                    "External browser sessions are not passed to the download engine. Use the in-app browser only if the site supports it.",
+                    "لا تُنقل جلسة المتصفح الخارجي إلى محرك التنزيل. استعمل المتصفح المدمج فقط إذا كان الموقع يدعمه."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { onAccount("") }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
+                    Icon(Icons.Outlined.Language, null); Spacer(Modifier.width(8.dp))
+                    Text(tr(lang,"Navigateur intégré","In-app browser","المتصفح المدمج"))
+                }
                 TextButton(onClick = { clearSessions = true }, enabled = vm.busy.isEmpty()) {
-                    Text(tr(lang,"Effacer les sessions web","Clear web sessions","مسح جلسات المتصفح"))
+                    Text(tr(lang,"Effacer les sessions intégrées","Clear in-app sessions","مسح جلسات المتصفح المدمج"))
                 }
             }
         }
@@ -551,7 +570,7 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
             }
         }
         HorizontalDivider()
-        Text("Video Downloader Pro · 0.3.0", fontWeight = FontWeight.Medium)
+        Text("Video Downloader Pro · 0.3.1", fontWeight = FontWeight.Medium)
         Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Les comptes sont facultatifs.",
             "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. Accounts are optional.",
             "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. الحسابات اختيارية."),
@@ -559,16 +578,68 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
     }
 }
 
+private fun openExternalBrowser(context: Context, url: String, lang: String) {
+    if (!BrowserNavigation.isSafeHttps(url)) return
+    try {
+        CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .setShareState(CustomTabsIntent.SHARE_STATE_ON)
+            .build()
+            .launchUrl(context, Uri.parse(url))
+    } catch (_: Exception) {
+        sendIntent(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)), lang)
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -> Unit,
-                        select: (String) -> Unit, onDownloadStarted: () -> Unit) {
+                        select: (String) -> Unit, onDownloadStarted: () -> Unit, onClose: () -> Unit) {
     val lang = vm.language
     val context = LocalContext.current
     var address by remember { mutableStateOf(startUrl) }
     var current by remember { mutableStateOf(startUrl) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var pending by remember { mutableStateOf<OfficialDownload?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf(false) }
+    var rendererGone by remember { mutableStateOf(false) }
+    var slow by remember { mutableStateOf(false) }
+    val platforms = listOf("YouTube" to "https://www.youtube.com/",
+        "Instagram" to OfficialMedia.INSTAGRAM_LOGIN, "Facebook" to OfficialMedia.FACEBOOK_LOGIN,
+        "TikTok" to "https://www.tiktok.com/", "X" to "https://x.com/")
+    val selectedUrl = if (OfficialMedia.isOfficialSite(current)) OfficialMedia.publicPostUrl(current)
+        else current.takeIf { Links.extract(it).isNotEmpty() }
+    fun navigate(url: String) {
+        if (!BrowserNavigation.isSafeHttps(url)) return
+        current = url
+        address = url
+        onLocation(url)
+        failure = false
+        slow = false
+        loading = true
+        loadProgress = 0
+        if (rendererGone) rendererGone = false
+        else webView?.loadUrl(url)
+    }
+    fun goBack() {
+        if (!rendererGone && webView?.canGoBack() == true) webView?.goBack() else onClose()
+    }
+    fun openBrowser() {
+        BrowserNavigation.externalUrl(current)?.let { openExternalBrowser(context, it, lang) }
+    }
+    BackHandler { goBack() }
+    LaunchedEffect(loading, current) {
+        slow = false
+        if (loading) {
+            delay(15_000)
+            slow = true
+        }
+    }
     pending?.let { download ->
         AlertDialog(
             onDismissRequest = { pending = null },
@@ -584,66 +655,139 @@ private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -
             dismissButton = { TextButton(onClick = { pending = null }) { Text(tr(lang,"Annuler","Cancel","إلغاء")) } }
         )
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(tr(lang,"Navigateur","Browser","المتصفح"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { webView?.takeIf { it.canGoBack() }?.goBack() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr(lang,"Retour","Back","رجوع")) }
-                OutlinedTextField(value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f), singleLine = true,
-                    placeholder = { Text("https://…") }, shape = RoundedCornerShape(12.dp))
-                IconButton(onClick = { if (address.startsWith("https://")) { current = address; onLocation(address); webView?.loadUrl(address) } }) { Icon(Icons.Outlined.ArrowForward, tr(lang,"Ouvrir","Go","افتح")) }
+    if (editing) AlertDialog(
+        onDismissRequest = { editing = false },
+        title = { Text(tr(lang,"Adresse web","Web address","عنوان الموقع")) },
+        text = { OutlinedTextField(value = address, onValueChange = { address = it },
+            singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("https://…") }) },
+        confirmButton = { TextButton(onClick = { editing = false; navigate(address.trim()) },
+            enabled = BrowserNavigation.isSafeHttps(address.trim())) { Text(tr(lang,"Ouvrir","Go","افتح")) } },
+        dismissButton = { TextButton(onClick = { editing = false }) { Text(tr(lang,"Annuler","Cancel","إلغاء")) } }
+    )
+
+    Column(Modifier.fillMaxSize()) {
+        // Only a compact toolbar remains; application tabs and headers are hidden.
+        Row(Modifier.fillMaxWidth().height(56.dp).background(MaterialTheme.colorScheme.surface),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, tr(lang,"Fermer","Close","إغلاق")) }
+            IconButton(onClick = ::goBack, enabled = current.isNotBlank()) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr(lang,"Retour","Back","رجوع")) }
+            TextButton(onClick = { address = current; editing = true }, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Text(BrowserNavigation.displayHost(current) ?: tr(lang,"Adresse web","Web address","عنوان الموقع"),
+                    overflow = TextOverflow.Ellipsis, maxLines = 1)
             }
-            listOf("YouTube" to "https://www.youtube.com/", "Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/",
-                "Facebook" to "https://www.facebook.com/", "X" to "https://x.com/").chunked(3).forEach { platforms ->
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-                    platforms.forEach { (name,url) ->
-                        OutlinedButton(onClick = { address = url; current = url; onLocation(url); webView?.loadUrl(url) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 1.dp)) { Text(name, maxLines = 1, fontSize = MaterialTheme.typography.labelSmall.fontSize) }
+            IconButton(onClick = ::openBrowser, enabled = BrowserNavigation.externalUrl(current) != null) {
+                Icon(Icons.Outlined.OpenInBrowser, tr(lang,"Ouvrir dans le navigateur","Open in browser","افتح في متصفح الهاتف"))
+            }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, tr(lang,"Options","Options","خيارات")) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text(tr(lang,"Actualiser","Reload","إعادة التحميل")) },
+                        onClick = { menu = false; navigate(current) }, enabled = current.isNotBlank())
+                    DropdownMenuItem(text = { Text(tr(lang,"Utiliser ce lien","Use this link","استعمال الرابط")) },
+                        onClick = { menu = false; selectedUrl?.let(select) },
+                        enabled = selectedUrl != null && vm.busy.isEmpty())
+                    HorizontalDivider()
+                    platforms.forEach { (name, url) ->
+                        DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; navigate(url) })
                     }
                 }
             }
-            val selectedUrl = if (OfficialMedia.isOfficialSite(current)) OfficialMedia.publicPostUrl(current)
-                else current.takeIf { Links.extract(it).isNotEmpty() }
-            Button(onClick = { selectedUrl?.let(select) }, enabled = selectedUrl != null && vm.busy.isEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.Link, null); Spacer(Modifier.width(8.dp)); Text(tr(lang,"Utiliser ce lien","Use this link","استعمال الرابط"))
+        }
+        if (loading) LinearProgressIndicator(progress = { loadProgress / 100f }, modifier = Modifier.fillMaxWidth())
+        if (current.isBlank()) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(tr(lang,"Choisissez un site","Choose a site","اختر موقعاً"), style = MaterialTheme.typography.titleLarge)
+                platforms.forEach { (name, url) ->
+                    OutlinedButton(onClick = { navigate(url) }, modifier = Modifier.fillMaxWidth()) { Text(name) }
+                }
+                Text(tr(lang,"Si un site refuse la connexion intégrée, ouvrez-le dans votre navigateur avec l'icône en haut.",
+                    "If a site rejects embedded sign-in, open it in your browser using the top icon.",
+                    "إذا رفض الموقع تسجيل الدخول المدمج، افتحه في متصفح الهاتف من الأيقونة بالأعلى."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        }
-        if (OfficialMedia.isOfficialSite(current)) Text(tr(lang,
-            "Utilisez le bouton de téléchargement officiel s’il est proposé. « Utiliser ce lien » emploie le moteur public.",
-            "Use the official download option if offered. “Use this link” uses the public download engine.",
-            "استعمل خيار التنزيل الرسمي إن كان متاحاً. استعمال الرابط يشغّل محرك التنزيل العام."),
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 14.dp))
-        if (current.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Text(tr(lang,"Choisissez une plateforme ou collez un lien HTTPS.","Choose a platform or paste an HTTPS link.","اختر منصة أو ألصق رابط HTTPS."),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(22.dp))
-        }
-        else AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { context ->
-            WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.saveFormData = false
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-                setDownloadListener { url, userAgent, disposition, mime, _ ->
-                    if (vm.busy.isEmpty() && OfficialMedia.isOfficialSite(this.url.orEmpty()) &&
-                        OfficialMedia.isTrustedDownload(url) &&
-                        OfficialMedia.isVideoResponse(mime, URLUtil.guessFileName(url, disposition, mime))) {
-                        pending = OfficialDownload(url, disposition, mime, userAgent)
-                    } else {
-                        Toast.makeText(context, tr(lang,"Ce téléchargement n’est pas pris en charge.",
-                            "This download is not supported.","هذا التنزيل غير مدعوم."), Toast.LENGTH_SHORT).show()
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
+                if (!rendererGone) AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.saveFormData = false
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.setSupportMultipleWindows(false)
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView, newProgress: Int) { loadProgress = newProgress }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                                !BrowserNavigation.isSafeHttps(request.url.toString())
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                failure = false; slow = false; loading = true
+                                if (BrowserNavigation.isSafeHttps(url)) { current = url; address = url; onLocation(url) }
+                            }
+                            override fun onPageFinished(view: WebView, url: String) {
+                                loading = false
+                                if (BrowserNavigation.isSafeHttps(url)) { current = url; address = url; onLocation(url) }
+                                CookieManager.getInstance().flush()
+                            }
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                if (request.isForMainFrame) { failure = true; loading = false }
+                            }
+                            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                                if (request.isForMainFrame && errorResponse.statusCode >= 400) { failure = true; loading = false }
+                            }
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                rendererGone = true; failure = true; loading = false
+                                return true
+                            }
+                        }
+                        setDownloadListener { url, userAgent, disposition, mime, _ ->
+                            if (vm.busy.isEmpty() && OfficialMedia.isOfficialSite(this.url.orEmpty()) &&
+                                OfficialMedia.isTrustedDownload(url) &&
+                                OfficialMedia.isVideoResponse(mime, URLUtil.guessFileName(url, disposition, mime))) {
+                                pending = OfficialDownload(url, disposition, mime, userAgent)
+                            } else {
+                                Toast.makeText(ctx, tr(lang,"Ce téléchargement n’est pas pris en charge.",
+                                    "This download is not supported.","هذا التنزيل غير مدعوم."), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        webView = this
+                        loadUrl(current)
+                    }
+                }, onRelease = { view ->
+                    CookieManager.getInstance().flush()
+                    try { view.stopLoading() } catch (_: Exception) {}
+                    view.destroy()
+                    if (webView === view) webView = null
+                })
+                if (failure) Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(24.dp),
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(tr(lang,"La page ne s’est pas chargée.","The page did not load.","تعذر تحميل الصفحة."),
+                        style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr(lang,"Certains sites bloquent la connexion dans un navigateur intégré.",
+                        "Some sites block sign-in in embedded browsers.","بعض المواقع تمنع تسجيل الدخول داخل المتصفح المدمج."),
+                        style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = ::openBrowser, enabled = BrowserNavigation.externalUrl(current) != null) {
+                        Text(tr(lang,"Ouvrir dans le navigateur","Open in browser","افتح في متصفح الهاتف"))
+                    }
+                    OutlinedButton(onClick = { navigate(current) }) { Text(tr(lang,"Réessayer","Retry","إعادة المحاولة")) }
+                }
+                else if (slow) Surface(modifier = Modifier.align(Alignment.TopCenter).padding(8.dp), tonalElevation = 4.dp,
+                    shape = RoundedCornerShape(12.dp)) {
+                    TextButton(onClick = ::openBrowser) {
+                        Text(tr(lang,"Chargement lent · ouvrir dans le navigateur","Slow loading · open in browser","تحميل بطيء · افتح في متصفح الهاتف"))
                     }
                 }
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = request.url.scheme != "https"
-                    override fun onPageFinished(view: WebView, url: String) { if (url.startsWith("https://")) { current = url; address = url; onLocation(url) } }
-                }
-                webView = this
-                loadUrl(current)
             }
-        }, onRelease = { view -> CookieManager.getInstance().flush(); view.stopLoading(); view.destroy(); webView = null })
+        }
     }
 }
 
