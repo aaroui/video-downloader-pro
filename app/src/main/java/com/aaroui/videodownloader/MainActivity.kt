@@ -19,6 +19,8 @@ import android.webkit.RenderProcessGoneDetail
 import android.graphics.Bitmap
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebSettings
+import android.view.ContextThemeWrapper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -173,6 +175,7 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
     val links = remember(vm.input) { Links.extract(vm.input) }
     val enabled = vm.busy.isEmpty()
     val hasYouTube = links.any { Links.platform(it) == "YouTube" }
+    val hasMeta = links.any(MetaSession::isMetaLink)
     val qualityChoices = Quality.entries.filter { it != Quality.FAST || hasYouTube }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -201,7 +204,7 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                         Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp))
                         Text(tr(lang,"Coller","Paste","لصق"))
                     }
-                    OutlinedButton(onClick = { vm.analyze() }, modifier = Modifier.weight(1f), enabled = enabled && links.isNotEmpty()) {
+                    OutlinedButton(onClick = { vm.analyze() }, modifier = Modifier.weight(1f), enabled = enabled && links.isNotEmpty() && !vm.useMetaSession) {
                         Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp))
                         Text(tr(lang,"Aperçu","Preview","معاينة"))
                     }
@@ -234,6 +237,19 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                     "Fast: prefers one combined video/audio file up to 720p when available.",
                     "سريع: يفضّل ملفاً واحداً للصوت والصورة بجودة تصل إلى 720p إن توفر."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (hasMeta) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = vm.useMetaSession, onCheckedChange = vm::setMetaSession, enabled = enabled)
+                        Text(tr(lang,"Utiliser ma session locale (Instagram/Facebook)",
+                            "Use my local Instagram/Facebook session","استعمال جلسة حسابي المحلية (Instagram/Facebook)"),
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (vm.useMetaSession) Text(tr(lang,
+                        "Connexion dans Comptes requise. La session est utilisée uniquement pour la requête autorisée sur le site officiel. La disponibilité dépend du site.",
+                        "Sign in from Accounts first. The session is used only for your authorized request to the official site. Availability depends on the site.",
+                        "سجّل الدخول من الحسابات أولاً. تُستخدم الجلسة فقط للطلب المصرّح به على الموقع الرسمي. التوفر مرتبط بالموقع."),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = vm.approved, onCheckedChange = { vm.approved = it }, enabled = enabled)
                     Text(tr(lang,"Je possède ce contenu ou j'ai l'autorisation de le télécharger.",
@@ -289,9 +305,9 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                 }
             }
         }
-        Text(tr(lang,"Les liens privés ou protégés ne sont pas pris en charge. Certains liens publics peuvent aussi être indisponibles.",
-            "Private or protected links are not supported. Some public links may also be unavailable.",
-            "الروابط الخاصة أو المحمية غير مدعومة. بعض الروابط العامة قد تكون غير متاحة أيضاً."),
+        Text(tr(lang,"Les liens soumis à des restrictions peuvent rester indisponibles, même avec une session. Aucun contournement de DRM.",
+            "Restricted links may remain unavailable even with a session. DRM is not bypassed.",
+            "قد تظل الروابط المقيّدة غير متاحة حتى مع الجلسة. لا يتم تجاوز حماية DRM."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
     }
@@ -476,6 +492,8 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
     val lang = vm.language
     val context = LocalContext.current
     var clearSessions by remember { mutableStateOf(false) }
+    var igSession by remember { mutableStateOf(detectLocalSession("www.instagram.com")) }
+    var fbSession by remember { mutableStateOf(detectLocalSession("www.facebook.com")) }
     if (clearSessions) AlertDialog(
         onDismissRequest = { clearSessions = false },
         title = { Text(tr(lang,"Effacer les sessions web ?","Clear web sessions?","مسح جلسات المتصفح؟")) },
@@ -487,6 +505,8 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
             CookieManager.getInstance().removeAllCookies {
                 CookieManager.getInstance().flush()
                 WebStorage.getInstance().deleteAllData()
+                igSession = false
+                fbSession = false
                 Toast.makeText(context, tr(lang,"Sessions effacées","Sessions cleared","تم مسح الجلسات"), Toast.LENGTH_SHORT).show()
             }
         }) { Text(tr(lang,"Effacer","Clear","مسح")) } },
@@ -519,19 +539,21 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(tr(lang,"Comptes","Accounts","الحسابات"), fontWeight = FontWeight.Bold)
-                Text(tr(lang,"Connexion officielle en plein écran via votre navigateur. Le compte reste dans ce navigateur.",
-                    "Official full-screen sign-in using your browser. The account stays in that browser.",
-                    "تسجيل الدخول الرسمي بملء الشاشة عبر متصفح الهاتف. يبقى الحساب في ذلك المتصفح."),
+                Text(tr(lang,"Connectez-vous sur les sites officiels dans le navigateur intégré. La session reste sur cet appareil.",
+                    "Sign in on the official websites inside the app. The session stays on this device.",
+                    "سجّل الدخول في المواقع الرسمية داخل التطبيق. تبقى الجلسة على هذا الجهاز."),
                     style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { openExternalBrowser(context, OfficialMedia.INSTAGRAM_LOGIN, lang) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
+                OutlinedButton(onClick = { onAccount(OfficialMedia.INSTAGRAM_LOGIN) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
                     Icon(Icons.Outlined.AccountCircle, null); Spacer(Modifier.width(8.dp)); Text("Instagram")
                 }
-                OutlinedButton(onClick = { openExternalBrowser(context, OfficialMedia.FACEBOOK_LOGIN, lang) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
+                SessionIndicator(igSession, lang)
+                OutlinedButton(onClick = { onAccount(OfficialMedia.FACEBOOK_LOGIN) }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
                     Icon(Icons.Outlined.AccountCircle, null); Spacer(Modifier.width(8.dp)); Text("Facebook")
                 }
-                Text(tr(lang,"La session du navigateur externe n’est pas transmise au moteur de téléchargement. Utilisez le navigateur intégré uniquement si le site l’accepte.",
-                    "External browser sessions are not passed to the download engine. Use the in-app browser only if the site supports it.",
-                    "لا تُنقل جلسة المتصفح الخارجي إلى محرك التنزيل. استعمل المتصفح المدمج فقط إذا كان الموقع يدعمه."),
+                SessionIndicator(fbSession, lang)
+                Text(tr(lang,"Après connexion, collez le lien autorisé et cochez « Utiliser ma session locale ». La session externe n’est pas utilisable ici.",
+                    "After sign-in, paste the authorized link and select ‘Use my local session’. External browser sessions are not available here.",
+                    "بعد تسجيل الدخول، ألصق الرابط المصرّح به واختر استعمال جلستي المحلية. جلسة المتصفح الخارجي غير متاحة هنا."),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { onAccount("") }, modifier = Modifier.fillMaxWidth(), enabled = vm.busy.isEmpty()) {
                     Icon(Icons.Outlined.Language, null); Spacer(Modifier.width(8.dp))
@@ -570,12 +592,30 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
             }
         }
         HorizontalDivider()
-        Text("Video Downloader Pro · 0.3.1", fontWeight = FontWeight.Medium)
+        Text("Video Downloader Pro · 0.3.2", fontWeight = FontWeight.Medium)
         Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Les comptes sont facultatifs.",
             "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. Accounts are optional.",
             "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. الحسابات اختيارية."),
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
+}
+
+private fun detectLocalSession(host: String): Boolean = runCatching {
+    MetaSession.hasSession(host, CookieManager.getInstance().getCookie("https://$host/"))
+}.getOrDefault(false)
+
+@Composable
+private fun SessionIndicator(detected: Boolean, lang: String) {
+    Text(if (detected) tr(lang,"Session détectée (à vérifier)","Session detected (not verified)","تم رصد جلسة (غير مؤكدة)")
+        else tr(lang,"Aucune session locale","No local session","لا توجد جلسة محلية"),
+        style = MaterialTheme.typography.labelSmall,
+        color = if (detected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+private fun applyBrowserCookiePolicy(view: WebView, url: String) {
+    // Cross-site cookies are enabled only during official Meta browsing to
+    // support ordinary account redirects; other sites retain the default policy.
+    CookieManager.getInstance().setAcceptThirdPartyCookies(view, OfficialMedia.isOfficialSite(url))
 }
 
 private fun openExternalBrowser(context: Context, url: String, lang: String) {
@@ -609,6 +649,10 @@ private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -
     var failure by remember { mutableStateOf(false) }
     var rendererGone by remember { mutableStateOf(false) }
     var slow by remember { mutableStateOf(false) }
+    var blank by remember { mutableStateOf(false) }
+    var pageSerial by remember { mutableIntStateOf(0) }
+    var failureCode by remember { mutableStateOf("") }
+    val providerVersion = remember { runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull().orEmpty() }
     val platforms = listOf("YouTube" to "https://www.youtube.com/",
         "Instagram" to OfficialMedia.INSTAGRAM_LOGIN, "Facebook" to OfficialMedia.FACEBOOK_LOGIN,
         "TikTok" to "https://www.tiktok.com/", "X" to "https://x.com/")
@@ -620,11 +664,13 @@ private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -
         address = url
         onLocation(url)
         failure = false
+        failureCode = ""
+        blank = false
         slow = false
         loading = true
         loadProgress = 0
         if (rendererGone) rendererGone = false
-        else webView?.loadUrl(url)
+        else webView?.let { applyBrowserCookiePolicy(it, url); it.loadUrl(url) }
     }
     fun goBack() {
         if (!rendererGone && webView?.canGoBack() == true) webView?.goBack() else onClose()
@@ -638,6 +684,20 @@ private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -
         if (loading) {
             delay(15_000)
             slow = true
+        }
+    }
+    // A successful HTTP request can still leave an empty page. Check only
+    // whether any rendered text or interactive element exists, never its content.
+    LaunchedEffect(loading, current, pageSerial, webView, failure) {
+        val view = webView
+        val serial = pageSerial
+        if (!loading && !failure && view != null && OfficialMedia.isOfficialSite(current)) {
+            delay(8_000)
+            runCatching {
+                view.evaluateJavascript("(function(){var b=document.body;if(!b)return true;var t=(b.innerText||'').trim();var e=b.querySelector('input,button,a,video,img,canvas,iframe');return t.length===0&&!e;})()") { result ->
+                    if (pageSerial == serial && webView === view && !loading && !failure) blank = result == "true"
+                }
+            }
         }
     }
     pending?.let { download ->
@@ -710,25 +770,36 @@ private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -
         } else {
             Box(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
                 if (!rendererGone) AndroidView(modifier = Modifier.fillMaxSize(), factory = { ctx ->
-                    WebView(ctx).apply {
+                    WebView(ContextThemeWrapper(ctx, android.R.style.Theme_Material_Light_NoActionBar)).apply {
+                        isForceDarkAllowed = false
                         setBackgroundColor(android.graphics.Color.WHITE)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
                         settings.saveFormData = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         settings.setSupportMultipleWindows(false)
                         CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                        applyBrowserCookiePolicy(this, current)
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView, newProgress: Int) { loadProgress = newProgress }
                         }
                         webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                !BrowserNavigation.isSafeHttps(request.url.toString())
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                val url = request.url.toString()
+                                if (!request.isForMainFrame) return request.url.scheme !in setOf("https", "about", "data", "blob")
+                                if (!BrowserNavigation.isSafeHttps(url)) return true
+                                applyBrowserCookiePolicy(view, url)
+                                return false
+                            }
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                                failure = false; slow = false; loading = true
+                                failure = false; failureCode = ""; blank = false; slow = false; loading = true
+                                pageSerial++
+                                applyBrowserCookiePolicy(view, url)
                                 if (BrowserNavigation.isSafeHttps(url)) { current = url; address = url; onLocation(url) }
                             }
                             override fun onPageFinished(view: WebView, url: String) {
@@ -737,13 +808,13 @@ private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -
                                 CookieManager.getInstance().flush()
                             }
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                                if (request.isForMainFrame) { failure = true; loading = false }
+                                if (request.isForMainFrame) { failure = true; loading = false; failureCode = "WebView ${error.errorCode}" }
                             }
                             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
-                                if (request.isForMainFrame && errorResponse.statusCode >= 400) { failure = true; loading = false }
+                                if (request.isForMainFrame && errorResponse.statusCode >= 400) { failure = true; loading = false; failureCode = "HTTP ${errorResponse.statusCode}" }
                             }
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                                rendererGone = true; failure = true; loading = false
+                                rendererGone = true; failure = true; loading = false; failureCode = "WebView renderer"
                                 return true
                             }
                         }
@@ -774,11 +845,22 @@ private fun BrowserPage(vm: Downloader, startUrl: String, onLocation: (String) -
                     Text(tr(lang,"Certains sites bloquent la connexion dans un navigateur intégré.",
                         "Some sites block sign-in in embedded browsers.","بعض المواقع تمنع تسجيل الدخول داخل المتصفح المدمج."),
                         style = MaterialTheme.typography.bodyMedium)
+                    if (failureCode.isNotBlank()) Text(failureCode, style = MaterialTheme.typography.labelSmall)
+                    if (providerVersion.isNotBlank()) Text("WebView $providerVersion", style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = ::openBrowser, enabled = BrowserNavigation.externalUrl(current) != null) {
                         Text(tr(lang,"Ouvrir dans le navigateur","Open in browser","افتح في متصفح الهاتف"))
                     }
                     OutlinedButton(onClick = { navigate(current) }) { Text(tr(lang,"Réessayer","Retry","إعادة المحاولة")) }
+                }
+                else if (blank) Surface(modifier = Modifier.align(Alignment.TopCenter).padding(8.dp), tonalElevation = 4.dp,
+                    shape = RoundedCornerShape(12.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(tr(lang,"Page vide après chargement","Empty page after loading","صفحة فارغة بعد التحميل"),
+                            fontWeight = FontWeight.Medium)
+                        if (providerVersion.isNotBlank()) Text("WebView $providerVersion", style = MaterialTheme.typography.labelSmall)
+                        TextButton(onClick = { navigate(current) }) { Text(tr(lang,"Réessayer","Retry","إعادة المحاولة")) }
+                    }
                 }
                 else if (slow) Surface(modifier = Modifier.align(Alignment.TopCenter).padding(8.dp), tonalElevation = 4.dp,
                     shape = RoundedCornerShape(12.dp)) {

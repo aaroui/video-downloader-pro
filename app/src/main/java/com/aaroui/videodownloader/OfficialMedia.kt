@@ -29,7 +29,7 @@ object OfficialMedia {
         val uri = URI(value)
         val segments = uri.path.orEmpty().trim('/').split('/')
         val safe = Regex("[A-Za-z0-9_.-]+")
-        if (!segments.all { safe.matches(it) }) return null
+        if (!segments.all { safe.matches(it) && it != "." && it != ".." }) return null
         if (matches(host, setOf("instagram.com")) && segments.size == 2 &&
             segments[0] in setOf("p", "reel", "tv")) return "https://www.instagram.com/${segments.joinToString("/")}/"
         if (matches(host, setOf("facebook.com"))) {
@@ -39,6 +39,7 @@ object OfficialMedia {
             }
             if ((segments.size == 2 && segments[0] in setOf("reel", "videos")) ||
                 (segments.size == 3 && segments[1] == "videos") ||
+                (segments.size == 3 && segments[0] == "share" && segments[1] in setOf("r", "v")) ||
                 (segments.size == 4 && segments[0] == "groups" && segments[2] in setOf("posts", "permalink"))) {
                 return "https://www.facebook.com/${segments.joinToString("/")}/"
             }

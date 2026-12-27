@@ -40,6 +40,8 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     @Volatile private var processId: String? = null
     @Volatile private var officialConnection: HttpURLConnection? = null
     private var initialized = false
+    private val sessionDirectory = File(context.cacheDir, "meta-auth")
+    init { sessionDirectory.deleteRecursively() }
 
     var input by mutableStateOf("")
     var language by mutableStateOf(prefs.getString("lang", "fr") ?: "fr")
@@ -47,6 +49,9 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     var appearance by mutableStateOf(prefs.getString("appearance", "system") ?: "system")
         private set
     var approved by mutableStateOf(false)
+    var useMetaSession by mutableStateOf(false)
+        private set
+    fun setMetaSession(value: Boolean) { useMetaSession = value; preview = null; notice = ""; detail = "" }
     var quality by mutableStateOf(Quality.BEST)
     var includeVideoPlaylist by mutableStateOf(false)
         private set
@@ -81,6 +86,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
 
     fun updateInput(value: String) {
         input = value.take(24000)
+        useMetaSession = false
         if (quality == Quality.FAST && Links.extract(input).none { Links.platform(it) == "YouTube" }) quality = Quality.SD
         preview = null
         notice = ""
@@ -234,6 +240,8 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         if (!approved) { notice = "rights"; return }
         val selected = quality
         val includePlaylists = includeVideoPlaylist
+        val useSessionForJob = useMetaSession
+        useMetaSession = false
         cancelled.set(false)
         busy = "download"
         notice = ""
@@ -272,17 +280,33 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                     if (cancelled.get()) break
                     val jobId = UUID.randomUUID().toString()
                     val workDir = File(context.cacheDir, "job-$jobId")
+                    val authenticated = useSessionForJob && MetaSession.isMetaLink(url)
+                    var sessionFile: File? = null
                     try {
                         if (!workDir.mkdirs()) throw IllegalStateException("Unable to create temporary folder")
                         val tracker = if (Links.platform(url) == "YouTube") TransferProgress(selected == Quality.AUDIO, SystemClock.elapsedRealtime()) else null
                         val initialState = tracker?.snapshot
                         onMain { index = position + 1; progress = 0f; youtubeProgress = initialState }
-                        val req = request(url)
+                        val effectiveUrl = if (authenticated) MetaSession.target(url)
+                            ?: throw SessionUnavailable("link") else url
+                        val req = request(effectiveUrl)
                             .addOption("--newline")
                             .addOption("--no-mtime")
                             .addOption("--no-overwrites")
                             .addOption("--windows-filenames")
                             .addOption("-o", File(workDir, "%(title).120B.%(ext)s").absolutePath)
+                        if (authenticated) {
+                            val host = MetaSession.host(effectiveUrl) ?: throw SessionUnavailable("link")
+                            val cookies = CookieManager.getInstance()
+                            val jar = MetaSession.cookieJar(effectiveUrl, cookies.getCookie("https://$host/"),
+                                cookies.getCookie(effectiveUrl)) ?: throw SessionUnavailable("login")
+                            if (!sessionDirectory.isDirectory && !sessionDirectory.mkdirs()) throw SessionUnavailable("file")
+                            val file = File.createTempFile("session-", ".txt", sessionDirectory)
+                            sessionFile = file
+                            file.writeText(jar)
+                            req.addOption("--cookies", file.absolutePath)
+                                .addOption("--no-cache-dir")
+                        }
                         if (tracker != null) {
                             req.addOption("--progress")
                                 .addOption("--progress-delta", "0.5")
@@ -331,9 +355,14 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                             youtubeProgress = completedState
                         }
                     } catch (e: Exception) {
-                        if (!cancelled.get()) errors.add("${position + 1}: ${errorMessage(e)}")
+                        if (!cancelled.get()) {
+                            // Never include raw extractor errors or signed URLs for authenticated jobs.
+                            val reason = if (authenticated) sessionError(e) else errorMessage(e)
+                            errors.add("${position + 1}: $reason")
+                        }
                     } finally {
                         processId = null
+                        sessionFile?.delete()
                         workDir.deleteRecursively()
                     }
                 }
@@ -573,6 +602,28 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                 .put("bytes", it.bytes).put("time", it.timestamp))
         }
         prefs.edit().putString("history", array.toString()).apply()
+    }
+
+    private class SessionUnavailable(val reason: String) : Exception()
+    private fun sessionError(e: Exception): String {
+        val reason = (e as? SessionUnavailable)?.reason
+        return when (language) {
+            "ar" -> when (reason) {
+                "link" -> "استعمل رابط المنشور أو الفيديو المباشر من الموقع الرسمي."
+                "login" -> "لا توجد جلسة دخول محلية لهذا الموقع. سجّل الدخول من قسم الحسابات."
+                else -> "التنزيل باستخدام الجلسة غير متاح. تحقق من صلاحية الحساب وإذن التنزيل."
+            }
+            "en" -> when (reason) {
+                "link" -> "Use the direct post or video link from the official site."
+                "login" -> "No local sign-in session found. Sign in from Accounts first."
+                else -> "Session download unavailable. Check the account and download permission."
+            }
+            else -> when (reason) {
+                "link" -> "Utilisez le lien direct de la publication ou de la vidéo du site officiel."
+                "login" -> "Aucune session locale. Connectez-vous dans Comptes."
+                else -> "Téléchargement avec session indisponible. Vérifiez le compte et l’autorisation."
+            }
+        }
     }
 
     private fun errorMessage(e: Exception): String =
