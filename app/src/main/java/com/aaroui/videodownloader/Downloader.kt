@@ -18,7 +18,6 @@ import androidx.lifecycle.AndroidViewModel
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
-import com.yausername.youtubedl_android.mapper.VideoInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -224,9 +223,12 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                     val raw = withEngineWorkspace { directory ->
                         engine.execute(request(url).addOption("--dump-json"), directory, isCancelled = cancelled::get)
                     }
-                    val info = YoutubeDL.objectMapper.readValue(raw, VideoInfo::class.java)
-                    Preview(info.title ?: Links.platform(url).orEmpty(), info.uploader.orEmpty(),
-                        info.thumbnail?.takeIf { it.startsWith("https://") }, info.duration, Links.platform(url).orEmpty())
+                    val json = raw.lineSequence().lastOrNull { it.trimStart().startsWith("{") } ?: raw
+                    val info = JSONObject(json)
+                    val platform = Links.platform(url).orEmpty()
+                    fun field(name: String): String? = info.optString(name).takeIf { it.isNotBlank() && it != "null" }
+                    Preview(field("title") ?: platform, field("uploader").orEmpty(),
+                        field("thumbnail")?.takeIf { it.startsWith("https://") }, info.optDouble("duration", 0.0).toInt(), platform)
                 }
                 onMain { preview = data }
             } catch (e: Exception) {
