@@ -18,6 +18,7 @@ import androidx.lifecycle.AndroidViewModel
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import com.yausername.youtubedl_android.mapper.VideoInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -37,7 +38,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val cancelled = AtomicBoolean(false)
-    @Volatile private var processId: String? = null
+    private val engine = EngineRunner(context)
     @Volatile private var officialConnection: HttpURLConnection? = null
     private var initialized = false
     private val sessionDirectory = File(context.cacheDir, "meta-auth")
@@ -113,9 +114,9 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     }
 
     private fun readEngineVersion(): String {
-        val request = YoutubeDLRequest(emptyList<String>()).addOption("--version")
-        val response = YoutubeDL.execute(request, redirectErrorStream = false)
-        return response.out.lineSequence().map { it.trim() }
+        val request = YoutubeDLRequest(emptyList<String>()).addOption("--ignore-config").addOption("--version")
+        val response = withEngineWorkspace { directory -> engine.execute(request, directory) }
+        return response.lineSequence().map { it.trim() }
             .lastOrNull { it.matches(Regex("[0-9]{4}\\.[0-9]{1,2}\\.[0-9]{1,2}.*")) }
             ?: throw IllegalStateException("Could not verify yt-dlp version")
     }
@@ -183,23 +184,23 @@ class Downloader(app: Application) : AndroidViewModel(app) {
         .addOption("--no-playlist")
         .addOption("--playlist-items", "1")
 
+    private fun <T> withEngineWorkspace(block: (File) -> T): T {
+        val directory = File(context.cacheDir, "engine-${UUID.randomUUID()}")
+        try { return block(directory) }
+        finally { directory.deleteRecursively() }
+    }
+
     private fun loadPlaylist(url: String): PlaylistInfo {
         // YouTube mixes are dynamic rather than a fixed list of videos.
         if (Links.youtubePlaylistId(url)?.startsWith("RD") == true)
             throw IllegalArgumentException("YouTube Mix is not a fixed playlist. Use a saved playlist instead.")
-        val jobId = UUID.randomUUID().toString()
-        processId = jobId
-        try {
-            if (cancelled.get()) throw InterruptedException("Cancelled")
-            val req = baseRequest(url)
-                .addOption("--yes-playlist")
-                .addOption("--flat-playlist")
-                .addOption("--skip-download")
-                .addOption("--dump-single-json")
-            val response = YoutubeDL.execute(req, jobId, redirectErrorStream = false)
-            return PlaylistParser.parse(response.out)
-        } finally {
-            processId = null
+        val req = baseRequest(url)
+            .addOption("--yes-playlist")
+            .addOption("--flat-playlist")
+            .addOption("--skip-download")
+            .addOption("--dump-single-json")
+        return withEngineWorkspace { directory ->
+            PlaylistParser.parse(engine.execute(req, directory, isCancelled = cancelled::get))
         }
     }
 
@@ -220,7 +221,10 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                     Preview(playlist.title, playlist.uploader, playlist.thumbnail, 0, "YouTube",
                         playlist.urls.size, playlist.unavailable)
                 } else {
-                    val info = YoutubeDL.getInfo(request(url))
+                    val raw = withEngineWorkspace { directory ->
+                        engine.execute(request(url).addOption("--dump-json"), directory, isCancelled = cancelled::get)
+                    }
+                    val info = YoutubeDL.objectMapper.readValue(raw, VideoInfo::class.java)
                     Preview(info.title ?: Links.platform(url).orEmpty(), info.uploader.orEmpty(),
                         info.thumbnail?.takeIf { it.startsWith("https://") }, info.duration, Links.platform(url).orEmpty())
                 }
@@ -294,7 +298,9 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                             .addOption("--no-mtime")
                             .addOption("--no-overwrites")
                             .addOption("--windows-filenames")
-                            .addOption("-o", File(workDir, "%(title).120B.%(ext)s").absolutePath)
+                            .addOption("--paths", "home:${workDir.absolutePath}")
+                            .addOption("--paths", "temp:${EngineWorkspace.temp(workDir).absolutePath}")
+                            .addOption("-o", "%(title).120B.%(ext)s")
                         if (authenticated) {
                             val host = MetaSession.host(effectiveUrl) ?: throw SessionUnavailable("link")
                             val cookies = CookieManager.getInstance()
@@ -317,21 +323,21 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                                 .addOption("--fragment-retries", 3)
                         }
                         if (selected == Quality.AUDIO) {
-                            if (tracker != null) req.addOption("-f", "ba/b")
+                            req.addOption("-f", DownloadProfile.AUDIO_FORMAT)
                             req.addOption("-x").addOption("--audio-format", "mp3").addOption("--audio-quality", "0")
                         } else {
                             req.addOption("-f", DownloadProfile.videoFormat(selected, tracker != null))
                                 .addOption("--merge-output-format", "mp4/mkv")
+                            DownloadProfile.formatSort(selected, tracker != null)?.let { req.addOption("-S", it) }
                         }
-                        processId = jobId
                         if (cancelled.get()) break
-                        YoutubeDL.execute(req, jobId, redirectErrorStream = false) { percentage, _, line ->
+                        engine.execute(req, workDir, captureOutput = false, isCancelled = cancelled::get) { percentage, line ->
                             if (tracker != null) {
                                 tracker.accept(line, SystemClock.elapsedRealtime())?.let { state ->
                                     onMain { youtubeProgress = state; progress = state.overall }
                                 }
                             } else if (percentage.isFinite() && percentage >= 0f) {
-                                onMain { progress = (percentage / 100f).coerceIn(0f, 1f) }
+                                onMain { progress = maxOf(progress, (percentage / 100f).coerceIn(0f, .99f)) }
                             }
                         }
                         if (cancelled.get()) break
@@ -361,7 +367,6 @@ class Downloader(app: Application) : AndroidViewModel(app) {
                             errors.add("${position + 1}: $reason")
                         }
                     } finally {
-                        processId = null
                         sessionFile?.delete()
                         workDir.deleteRecursively()
                     }
@@ -514,11 +519,10 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     fun cancel() {
         if (busy != "download") return
         cancelled.set(true)
-        val id = processId
         val connection = officialConnection
         Thread {
             try { connection?.disconnect() } catch (_: Exception) {}
-            if (id != null) try { YoutubeDL.destroyProcessById(id) } catch (_: Exception) {}
+            engine.cancel()
         }.start()
     }
 
@@ -632,7 +636,7 @@ class Downloader(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         cancelled.set(true)
         officialConnection?.let { connection -> Thread { try { connection.disconnect() } catch (_: Exception) {} }.start() }
-        processId?.let { id -> Thread { try { YoutubeDL.destroyProcessById(id) } catch (_: Exception) {} }.start() }
+        Thread { engine.cancel() }.start()
         worker.shutdown()
         super.onCleared()
     }

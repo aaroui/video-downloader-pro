@@ -16,6 +16,7 @@ This first version uses Android's debug signing key. Separate CI runners may gen
 - YouTube playlist links queue each distinct available video separately; a video URL containing a playlist can be switched to full-list mode. Private or unavailable videos are skipped or reported. Dynamic YouTube Mixes are not supported.
 - YouTube displays a monotonic estimated progress across separate video/audio streams, with transfer speed, per-stage ETA, processing and saving status. Playlist items are still processed independently.
 - Smaller ABI-specific APK builds preserve the native FFmpeg features without bundling both CPU architectures in one file.
+- All yt-dlp requests now run with an isolated writable working directory, home and temporary directories; intermediate files are kept inside the job and removed after completion. Non-YouTube quality selections prefer the requested resolution instead of failing if the site only provides a different one. MP3 uses audio-only input when available, otherwise converts the available combined stream.
 - Preview available metadata and select video quality; queue multiple links.
 - Save videos and authorized audio extracts to Android Downloads.
 - History with open, share, and remove actions; light/dark/system appearance.

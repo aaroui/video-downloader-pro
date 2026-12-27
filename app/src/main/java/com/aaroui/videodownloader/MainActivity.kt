@@ -237,6 +237,11 @@ private fun Home(vm: Downloader, onBrowse: () -> Unit) {
                     "Fast: prefers one combined video/audio file up to 720p when available.",
                     "سريع: يفضّل ملفاً واحداً للصوت والصورة بجودة تصل إلى 720p إن توفر."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (links.any { Links.platform(it) != "YouTube" } && vm.quality.code > 0) Text(tr(lang,
+                    "Qualité selon les versions disponibles ; la résolution d’origine peut être utilisée si nécessaire.",
+                    "Quality depends on available formats; the original resolution may be used when necessary.",
+                    "الجودة حسب الصيغ المتاحة، وقد تُستخدم الدقة الأصلية عند الحاجة."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (hasMeta) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = vm.useMetaSession, onCheckedChange = vm::setMetaSession, enabled = enabled)
@@ -592,7 +597,7 @@ private fun SettingsPage(vm: Downloader, onAccount: (String) -> Unit) {
             }
         }
         HorizontalDivider()
-        Text("Video Downloader Pro · 0.3.2", fontWeight = FontWeight.Medium)
+        Text("Video Downloader Pro · 0.3.3", fontWeight = FontWeight.Medium)
         Text(tr(lang,"Les fichiers sont enregistrés dans Downloads/VideoDownloaderPro. Gardez l'application ouverte pendant le téléchargement. Les comptes sont facultatifs.",
             "Files are saved in Downloads/VideoDownloaderPro. Keep the app open during downloads. Accounts are optional.",
             "تُحفظ الملفات في Downloads/VideoDownloaderPro. اترك التطبيق مفتوحاً أثناء التحميل. الحسابات اختيارية."),
